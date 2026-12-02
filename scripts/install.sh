@@ -116,13 +116,14 @@ for req in "$BACKEND_QML_SRC/LerpGreeterBackend/qmldir" "$BACKEND_QML_SRC/LerpGr
 done
 
 if [[ -z "$ROOT_PREFIX" ]]; then
+    PATH="/opt/lerp/current/bin:$PATH"
     missing=()
     for cmd in greetd qs Hyprland jq; do
         command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
     done
     if ((${#missing[@]} > 0)); then
         echo "install: missing required commands: ${missing[*]}" >&2
-        echo "Install them first (e.g. sudo pacman -S greetd hyprland jq and quickshell)." >&2
+        echo "Install greetd, jq, and the Lerp runtime (qs + Hyprland) first." >&2
         if ((!DRY_RUN)); then
             exit 1
         fi
@@ -161,7 +162,11 @@ vt = 1
 EOF
     if [[ -n "$SEAMLESS_USER" ]]; then
         seamless_cmd="Hyprland"
-        [[ -x "${ROOT_PREFIX}/usr/bin/start-hyprland" || -x "/usr/bin/start-hyprland" ]] && seamless_cmd="start-hyprland"
+        if [[ -x "${ROOT_PREFIX}/usr/local/bin/hyprlerp-session" || -x "/usr/local/bin/hyprlerp-session" ]]; then
+            seamless_cmd="/usr/local/bin/hyprlerp-session"
+        elif [[ -x "${ROOT_PREFIX}/usr/bin/start-hyprland" || -x "/usr/bin/start-hyprland" ]]; then
+            seamless_cmd="start-hyprland"
+        fi
         cat <<EOF
 [initial_session]
 command = "$seamless_cmd"
