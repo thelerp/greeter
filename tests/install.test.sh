@@ -1,0 +1,84 @@
+#!/bin/sh
+# Offline tests for greeter compositor config, sync helper, and system installer.
+set -eu
+
+ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+
+fail() {
+    echo "install-test: FAIL: $1" >&2
+    exit 1
+}
+
+if command -v luac >/dev/null 2>&1; then
+    luac -p "$ROOT/config/hyprland.lua" || fail "luac rejected config/hyprland.lua"
+fi
+sh -n "$ROOT/bin/lerp-greeter-session" || fail "sh -n failed on lerp-greeter-session"
+sh -n "$ROOT/bin/lerp-greeter-run" || fail "sh -n failed on lerp-greeter-run"
+sh -n "$ROOT/bin/lerp-greeter-sync" || fail "sh -n failed on lerp-greeter-sync"
+bash -n "$ROOT/scripts/install.sh" || fail "bash -n failed on scripts/install.sh"
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/lerp-greeter-test.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT HUP INT TERM
+
+HOME="$TMP/userdir"
+XDG_CONFIG_HOME="$TMP/userdir/.config"
+export HOME XDG_CONFIG_HOME
+mkdir -p "$XDG_CONFIG_HOME/lerp" "$XDG_CONFIG_HOME/hypr/conf.d" "$TMP/cache" "$TMP/etc"
+
+printf 'fake-png' >"$TMP/userdir/wall.png"
+printf 'fake-avatar' >"$TMP/userdir/.face"
+cat >"$XDG_CONFIG_HOME/lerp/config.json" <<EOF
+{
+  "appearance": { "variant": "lerp" },
+  "bar": {
+    "wallpaperPath": "$TMP/userdir/wall.png",
+    "darkMode": false,
+    "use24h": false,
+    "uiLanguage": "en",
+    "clock": { "size": 140, "material": "glass" }
+  }
+}
+EOF
+printf 'hl.monitor({ output = "DP-1", mode = "preferred", position = "0x0", scale = 2 })\n' >"$XDG_CONFIG_HOME/hypr/conf.d/00-monitors.lua"
+printf 'hl.config({ input = { kb_layout = "us,ara" } })\n' >"$XDG_CONFIG_HOME/hypr/conf.d/60-input.lua"
+
+LERP_GREETER_USER=testuser "$ROOT/bin/lerp-greeter-sync" --dry-run --system \
+    --cache-dir "$TMP/cache" --etc-dir "$TMP/etc" >/dev/null
+[ ! -e "$TMP/cache/users/testuser/profile.json" ] || fail "dry-run wrote profile.json"
+
+LERP_GREETER_USER=testuser "$ROOT/bin/lerp-greeter-sync" --system \
+    --cache-dir "$TMP/cache" --etc-dir "$TMP/etc" >/dev/null
+
+PROFILE="$TMP/cache/users/testuser/profile.json"
+[ -f "$PROFILE" ] || fail "sync did not write profile.json"
+[ -f "$TMP/cache/users/testuser/wallpaper.png" ] || fail "sync did not copy wallpaper"
+[ -f "$TMP/cache/users/testuser/avatar" ] || fail "sync did not copy avatar"
+[ -f "$TMP/etc/monitors.lua" ] || fail "sync --system did not copy monitors.lua"
+[ -f "$TMP/etc/input.lua" ] || fail "sync --system did not copy input.lua"
+jq -e '.variant == "lerp" and .darkMode == false and .use24h == false and .clockCfg.size == 140' "$PROFILE" >/dev/null \
+    || fail "profile.json contents unexpected"
+
+STAGE="$TMP/stage"
+mkdir -p "$STAGE/etc/greetd"
+printf '[terminal]\nvt = 1\n# original\n' >"$STAGE/etc/greetd/config.toml"
+
+bash "$ROOT/scripts/install.sh" --dry-run --root "$STAGE" >/dev/null
+[ ! -e "$STAGE/usr/share/lerp-greeter/ui/shell.qml" ] || fail "install --dry-run wrote files"
+
+bash "$ROOT/scripts/install.sh" --root "$STAGE" --seamless testuser >/dev/null
+[ -f "$STAGE/usr/share/lerp-greeter/qml/LerpGreeterBackend/qmldir" ] || fail "missing staged LerpGreeterBackend/qmldir"
+[ -f "$STAGE/usr/share/lerp-greeter/qml/LerpGreeterBackend/GreeterBackend.qml" ] || fail "missing staged GreeterBackend.qml"
+[ -f "$STAGE/usr/share/lerp-greeter/ui/shell.qml" ] || fail "missing staged ui/shell.qml"
+[ -f "$STAGE/usr/share/lerp-greeter/hyprland.lua" ] || fail "missing staged hyprland.lua"
+[ -x "$STAGE/usr/local/bin/lerp-greeter-session" ] || fail "missing staged lerp-greeter-session"
+[ -x "$STAGE/usr/local/bin/lerp-greeter-run" ] || fail "missing staged lerp-greeter-run"
+[ -x "$STAGE/usr/local/bin/lerp-greeter-sync" ] || fail "missing staged lerp-greeter-sync"
+grep -q '\[initial_session\]' "$STAGE/etc/greetd/config.toml" || fail "missing [initial_session]"
+grep -q 'user = "testuser"' "$STAGE/etc/greetd/config.toml" || fail "missing seamless user"
+
+bash "$ROOT/scripts/install.sh" --uninstall --root "$STAGE" >/dev/null
+[ ! -e "$STAGE/usr/share/lerp-greeter" ] || fail "uninstall left /usr/share/lerp-greeter"
+[ ! -e "$STAGE/usr/local/bin/lerp-greeter-session" ] || fail "uninstall left lerp-greeter-session"
+grep -q '# original' "$STAGE/etc/greetd/config.toml" || fail "uninstall did not restore greetd config backup"
+
+echo "install-test: ok"

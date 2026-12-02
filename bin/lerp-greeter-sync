@@ -1,0 +1,184 @@
+#!/bin/sh
+# Opt-in helper to mirror a user's public visual preferences (wallpaper, avatar,
+# dark mode, clock style, variant) into /var/cache/lerp-greeter/users/<user>/
+# so the unprivileged greeter user can match the desktop without reading $HOME.
+set -eu
+
+dry_run=0
+sync_system=0
+sync_video=0
+cache_dir=${LERP_GREETER_CACHE:-/var/cache/lerp-greeter}
+etc_dir=${LERP_GREETER_ETC:-/etc/lerp-greeter}
+cfg_home=${XDG_CONFIG_HOME:-$HOME/.config}
+user_name=${LERP_GREETER_USER:-${USER:-$(id -un)}}
+
+usage() {
+    cat <<'EOF'
+usage: lerp-greeter-sync [options]
+
+  --dry-run          show what would be synced without writing
+  --system           also sync monitor/input Lua overrides to /etc/lerp-greeter (uses sudo if needed)
+  --video            also mirror active video wallpaper when present
+  --cache-dir DIR    override greeter cache directory (default: /var/cache/lerp-greeter)
+  --etc-dir DIR      override greeter etc directory (default: /etc/lerp-greeter)
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --dry-run) dry_run=1 ;;
+        --system) sync_system=1 ;;
+        --video) sync_video=1 ;;
+        --cache-dir) shift; cache_dir=${1:?missing --cache-dir value} ;;
+        --etc-dir) shift; etc_dir=${1:?missing --etc-dir value} ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "lerp-greeter-sync: unknown option: $1" >&2; exit 2 ;;
+    esac
+    shift
+done
+
+command -v jq >/dev/null 2>&1 || { echo "lerp-greeter-sync: jq is required" >&2; exit 1; }
+
+conf="$cfg_home/lerp/config.json"
+user_dir="$cache_dir/users/$user_name"
+
+cfg_val() {
+    if [ -r "$conf" ]; then
+        jq -r "$1 // empty" "$conf" 2>/dev/null || true
+    fi
+}
+
+wallpaper=$(cfg_val '.bar.wallpaperPath')
+dark_mode=$(cfg_val 'if .bar.darkMode == false then "false" else "true" end')
+[ -n "$dark_mode" ] || dark_mode="true"
+variant=$(cfg_val '.appearance.variant')
+[ "$variant" = "lerp" ] || variant="classic"
+use24h=$(cfg_val 'if .bar.use24h == false then "false" else "true" end')
+[ -n "$use24h" ] || use24h="true"
+ui_lang=$(cfg_val '.bar.uiLanguage')
+[ "$ui_lang" = "auto" ] && ui_lang=""
+clock_json="{}"
+if [ -r "$conf" ]; then
+    cj=$(jq -c '.bar.clock // {}' "$conf" 2>/dev/null || printf '{}')
+    [ -n "$cj" ] && clock_json=$cj
+fi
+
+avatar=""
+for cand in "$HOME/.face" "$HOME/.face.icon" "/var/lib/AccountsService/icons/$user_name"; do
+    if [ -f "$cand" ] && [ -r "$cand" ]; then
+        avatar=$cand
+        break
+    fi
+done
+
+video=""
+if [ "$sync_video" -eq 1 ]; then
+    for vf in "$cfg_home/lerp/wallpaper-video-play" "$cfg_home/lerp/wallpaper-video"; do
+        if [ -r "$vf" ]; then
+            vpath=$(head -n 1 "$vf" 2>/dev/null || true)
+            if [ -n "$vpath" ] && [ -f "$vpath" ] && [ -r "$vpath" ]; then
+                video=$vpath
+                break
+            fi
+        fi
+    done
+fi
+
+dest_wall=""
+if [ -n "$wallpaper" ] && [ -f "$wallpaper" ] && [ -r "$wallpaper" ]; then
+    ext=${wallpaper##*.}
+    case "$ext" in
+        png|jpg|jpeg|webp|bmp|avif|PNG|JPG|JPEG|WEBP|BMP|AVIF) dest_wall="$user_dir/wallpaper.$ext" ;;
+        *) dest_wall="$user_dir/wallpaper" ;;
+    esac
+fi
+
+dest_avatar=""
+[ -n "$avatar" ] && dest_avatar="$user_dir/avatar"
+
+dest_video=""
+if [ -n "$video" ]; then
+    vext=${video##*.}
+    case "$vext" in
+        mp4|webm|mkv|MP4|WEBM|MKV) dest_video="$user_dir/wallpaper-video.$vext" ;;
+        *) dest_video="$user_dir/wallpaper-video" ;;
+    esac
+fi
+
+profile_json=$(jq -n \
+    --arg wallpaper "$dest_wall" \
+    --arg wallpaperVideo "$dest_video" \
+    --arg avatar "$dest_avatar" \
+    --arg variant "$variant" \
+    --arg uiLanguage "$ui_lang" \
+    --argjson darkMode "$dark_mode" \
+    --argjson use24h "$use24h" \
+    --argjson clockCfg "$clock_json" \
+    '{
+        wallpaper: $wallpaper,
+        wallpaperVideo: $wallpaperVideo,
+        avatar: $avatar,
+        darkMode: $darkMode,
+        variant: $variant,
+        use24h: $use24h,
+        uiLanguage: $uiLanguage,
+        clockCfg: $clockCfg
+    }')
+
+if [ "$dry_run" -eq 1 ]; then
+    echo "lerp-greeter-sync (dry-run): target $user_dir"
+    [ -n "$dest_wall" ] && echo "  wallpaper: $wallpaper -> $dest_wall"
+    [ -n "$dest_video" ] && echo "  video: $video -> $dest_video"
+    [ -n "$dest_avatar" ] && echo "  avatar: $avatar -> $dest_avatar"
+    echo "  profile: $user_dir/profile.json"
+    if [ "$sync_system" -eq 1 ]; then
+        for pair in "00-monitors.lua:monitors.lua" "60-input.lua:input.lua"; do
+            src="$cfg_home/hypr/conf.d/${pair%%:*}"
+            dst="$etc_dir/${pair#*:}"
+            [ -r "$src" ] && echo "  system: $src -> $dst"
+        done
+    fi
+    exit 0
+fi
+
+run_write() {
+    if [ -w "$1" ] || [ "$(id -u)" -eq 0 ]; then
+        shift
+        "$@"
+    else
+        shift
+        sudo "$@"
+    fi
+}
+
+mkdir -p "$user_dir" 2>/dev/null || sudo mkdir -p "$user_dir"
+
+for stale in "$user_dir"/wallpaper "$user_dir"/wallpaper.*; do
+    [ -e "$stale" ] && run_write "$user_dir" rm -f "$stale"
+done
+[ -n "$dest_wall" ] && run_write "$user_dir" install -m 0644 "$wallpaper" "$dest_wall"
+
+for stale in "$user_dir"/wallpaper-video "$user_dir"/wallpaper-video.*; do
+    [ -e "$stale" ] && run_write "$user_dir" rm -f "$stale"
+done
+[ -n "$dest_video" ] && run_write "$user_dir" install -m 0644 "$video" "$dest_video"
+
+[ -n "$dest_avatar" ] && run_write "$user_dir" install -m 0644 "$avatar" "$dest_avatar"
+
+tmp_profile=$(mktemp "${TMPDIR:-/tmp}/lerp-greeter-profile.XXXXXX")
+trap 'rm -f "$tmp_profile"' EXIT HUP INT TERM
+printf '%s\n' "$profile_json" >"$tmp_profile"
+run_write "$user_dir" install -m 0644 "$tmp_profile" "$user_dir/profile.json"
+
+if [ "$sync_system" -eq 1 ]; then
+    mkdir -p "$etc_dir" 2>/dev/null || sudo mkdir -p "$etc_dir"
+    for pair in "00-monitors.lua:monitors.lua" "60-input.lua:input.lua"; do
+        src="$cfg_home/hypr/conf.d/${pair%%:*}"
+        dst="$etc_dir/${pair#*:}"
+        if [ -r "$src" ]; then
+            run_write "$etc_dir" install -m 0644 "$src" "$dst"
+        fi
+    done
+fi
+
+echo "lerp-greeter-sync: synced appearance for $user_name to $user_dir"

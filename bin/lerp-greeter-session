@@ -1,0 +1,51 @@
+#!/bin/sh
+# greetd default_session entrypoint for LerpGreeter.
+# Starts a locked-down Hyprland compositor dedicated to the login screen.
+set -eu
+
+greeter_dir=${LERP_GREETER_DIR:-/usr/share/lerp-greeter}
+etc_dir=${LERP_GREETER_ETC:-/etc/lerp-greeter}
+state_dir=${LERP_GREETER_STATE:-/var/lib/lerp-greeter}
+cache_dir=${LERP_GREETER_CACHE:-/var/cache/lerp-greeter}
+hypr_cfg=${LERP_GREETER_HYPR_CONFIG:-$greeter_dir/hyprland.lua}
+
+export LERP_GREETER_DIR="$greeter_dir"
+export LERP_GREETER_UI="${LERP_GREETER_UI:-$greeter_dir/ui}"
+export LERP_GREETER_ETC="$etc_dir"
+export LERP_GREETER_STATE="$state_dir"
+export LERP_GREETER_CACHE="$cache_dir"
+export QML_IMPORT_PATH="$greeter_dir/qml${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}"
+export XDG_CONFIG_HOME="$greeter_dir"
+export XDG_STATE_HOME="$state_dir"
+export XDG_CACHE_HOME="${XDG_RUNTIME_DIR:-/tmp}/lerp-greeter-cache"
+mkdir -p "$XDG_CACHE_HOME" 2>/dev/null || true
+export QT_QPA_PLATFORM="wayland"
+export QT_WAYLAND_DISABLE_WINDOWDECORATION="1"
+export XCURSOR_SIZE="${XCURSOR_SIZE:-24}"
+# Never inherit debug/preview flags in a real greetd session.
+unset LERP_GREETER_DEBUG LERP_GREETER_PREVIEW LERP_GREETER_MOCK_FAIL LERP_GREETER_MOCK_2FA LERP_GREETER_CLOCK
+
+pick_compositor() {
+    for cand in /usr/local/lib/hyprlerp/bin/Hyprland /opt/hyprlerp/bin/Hyprland /usr/bin/Hyprland; do
+        if [ -x "$cand" ]; then
+            if command -v ldd >/dev/null 2>&1 && ldd "$cand" 2>/dev/null | grep -q 'not found'; then
+                continue
+            fi
+            printf '%s\n' "$cand"
+            return 0
+        fi
+    done
+    command -v Hyprland 2>/dev/null || return 1
+}
+
+compositor=$(pick_compositor) || {
+    echo "lerp-greeter-session: Hyprland executable not found" >&2
+    exit 1
+}
+
+[ -r "$hypr_cfg" ] || {
+    echo "lerp-greeter-session: missing greeter config: $hypr_cfg" >&2
+    exit 1
+}
+
+exec "$compositor" -c "$hypr_cfg"

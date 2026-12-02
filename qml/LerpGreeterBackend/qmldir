@@ -1,0 +1,6 @@
+module LerpGreeterBackend
+GreeterBackend 1.0 GreeterBackend.qml
+GreeterState 1.0 GreeterState.js
+SessionDiscovery 1.0 SessionDiscovery.js
+UserDiscovery 1.0 UserDiscovery.js
+GreeterSettings 1.0 GreeterSettings.js
