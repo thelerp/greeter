@@ -10,6 +10,12 @@ state_dir=${LERP_GREETER_STATE:-/var/lib/lerp-greeter}
 qs_bin=${LERP_GREETER_QS:-$(command -v qs 2>/dev/null || printf '/usr/bin/qs')}
 
 export QML_IMPORT_PATH="$greeter_dir/qml${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}"
+QSG_DISTANCEFIELD_ANTIALIASING=${QSG_DISTANCEFIELD_ANTIALIASING:-gray}
+export QSG_DISTANCEFIELD_ANTIALIASING
+MALLOC_CONF=${MALLOC_CONF:-narenas:2,dirty_decay_ms:1000,muzzy_decay_ms:1000}
+export MALLOC_CONF
+QSG_NO_DEPTH_BUFFER=${QSG_NO_DEPTH_BUFFER-1}
+export QSG_NO_DEPTH_BUFFER
 
 if [ -w "$state_dir" ]; then
     exec >>"$state_dir/greeter.log" 2>&1

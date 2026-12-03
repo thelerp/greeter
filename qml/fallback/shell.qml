@@ -1,3 +1,4 @@
+//@ pragma DropExpensiveFonts
 // Minimal fallback greeter UI bundled with the backend so `greeter` can still
 // boot and authenticate even if no themed frontend (e.g. mac) is installed.
 import QtQuick
@@ -9,6 +10,10 @@ ShellRoot {
     id: root
 
     GreeterBackend { id: backend }
+
+    Component.onCompleted: {
+        if ("watchFiles" in Quickshell) Quickshell.watchFiles = false;
+    }
 
     Repeater {
         model: Quickshell.screens
