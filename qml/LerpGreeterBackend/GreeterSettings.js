@@ -38,6 +38,7 @@ function parseConfig(text) {
         uiLanguage: typeof raw.uiLanguage === "string" && raw.uiLanguage !== "auto" ? raw.uiLanguage : "",
         showHostname: raw.showHostname !== false,
         allowPowerActions: raw.allowPowerActions !== false,
+        bannerMessage: typeof raw.bannerMessage === "string" ? raw.bannerMessage.trim() : "",
         clockCfg: isPlainObject(raw.clockCfg) ? raw.clockCfg : {}
     };
 }
@@ -53,11 +54,18 @@ function parseState(text) {
                 sessions[k] = raw.lastSessions[k].trim();
         }
     }
+    var darkOverride = null;
+    if (raw.darkModeOverride === true) darkOverride = true;
+    else if (raw.darkModeOverride === false) darkOverride = false;
     return {
         lastUser: typeof raw.lastUser === "string" ? raw.lastUser.trim() : "",
         lastSessions: sessions,
         highContrast: raw.highContrast === true,
-        reduceMotion: raw.reduceMotion === true
+        reduceMotion: raw.reduceMotion === true,
+        largeText: raw.largeText === true,
+        screenReader: raw.screenReader === true,
+        darkModeOverride: darkOverride,
+        kbLayoutCode: typeof raw.kbLayoutCode === "string" ? raw.kbLayoutCode.trim().toLowerCase() : ""
     };
 }
 

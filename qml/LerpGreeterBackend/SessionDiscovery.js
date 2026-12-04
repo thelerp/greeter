@@ -71,7 +71,10 @@ function sessionIdFromPath(filePath) {
 
 function buildEnvironment(sessionType, desktopNames, id) {
     var type = sessionType === "x11" ? "x11" : "wayland";
-    var env = ["XDG_SESSION_TYPE=" + type];
+    var env = [
+        "XDG_SESSION_TYPE=" + type,
+        "XDG_SESSION_CLASS=user"
+    ];
     var names = typeof desktopNames === "string"
         ? desktopNames.split(";").map(function (p) { return p.trim(); }).filter(Boolean)
         : [];
@@ -82,7 +85,18 @@ function buildEnvironment(sessionType, desktopNames, id) {
     } else if (id) {
         env.push("XDG_SESSION_DESKTOP=" + id);
     }
+    if (id) env.push("DESKTOP_SESSION=" + id);
     return env;
+}
+
+function resolveLaunchCommand(session, x11Wrapper) {
+    if (!session || !Array.isArray(session.command) || session.command.length === 0)
+        return ["Hyprland"];
+    if (session.sessionType === "x11") {
+        var wrap = typeof x11Wrapper === "string" ? x11Wrapper.trim() : "";
+        if (wrap) return [wrap].concat(session.command);
+    }
+    return session.command.slice();
 }
 
 function parseDesktopEntry(content, filePath, sessionType) {

@@ -47,6 +47,37 @@ hl.config({
     },
 })
 
+-- Auto-detect system XKB layout from X11 keyboard config or vconsole.conf before user overrides.
+local function read_file(path)
+    local f = io.open(path, "r")
+    if not f then return nil end
+    local text = f:read("*a")
+    f:close()
+    return text
+end
+
+local kb_layout, kb_variant
+local x11_kb = read_file("/etc/X11/xorg.conf.d/00-keyboard.conf")
+if x11_kb then
+    kb_layout = x11_kb:match('Option%s+"XkbLayout"%s+"([^"]+)"')
+    kb_variant = x11_kb:match('Option%s+"XkbVariant"%s+"([^"]+)"')
+end
+if not kb_layout or kb_layout == "" then
+    local vc = read_file("/etc/vconsole.conf")
+    if vc then
+        kb_layout = vc:match('XKBLAYOUT="?([^"%s]+)"?')
+        kb_variant = vc:match('XKBVARIANT="?([^"%s]+)"?')
+    end
+end
+if kb_layout and kb_layout ~= "" then
+    hl.config({
+        input = {
+            kb_layout = kb_layout,
+            kb_variant = kb_variant or "",
+        },
+    })
+end
+
 -- Optional system overrides synced from the user's monitor/input configuration.
 pcall(dofile, etc_dir .. "/monitors.lua")
 pcall(dofile, etc_dir .. "/input.lua")

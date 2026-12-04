@@ -31,6 +31,7 @@ const GreeterState = loadQmlLib("GreeterState.js");
 const SessionDiscovery = loadQmlLib("SessionDiscovery.js");
 const UserDiscovery = loadQmlLib("UserDiscovery.js");
 const GreeterSettings = loadQmlLib("GreeterSettings.js");
+const KeyboardLayouts = loadQmlLib("KeyboardLayouts.js");
 
 // Direct password submit from idle queues the secret and auto-responds.
 {
@@ -139,9 +140,12 @@ const GreeterSettings = loadQmlLib("GreeterSettings.js");
     eq(lerpEntry.command, ["/usr/local/bin/hyprlerp-session"]);
     eq(lerpEntry.environment, [
         "XDG_SESSION_TYPE=wayland",
+        "XDG_SESSION_CLASS=user",
         "XDG_CURRENT_DESKTOP=Hyprland",
-        "XDG_SESSION_DESKTOP=Hyprland"
+        "XDG_SESSION_DESKTOP=Hyprland",
+        "DESKTOP_SESSION=hyprlerp"
     ]);
+    eq(SessionDiscovery.resolveLaunchCommand(lerpEntry, "startx"), ["/usr/local/bin/hyprlerp-session"]);
 
     const hidden = SessionDiscovery.parseDesktopEntry(
         "[Desktop Entry]\nName=Hidden\nExec=foo\nHidden=true\n",
@@ -160,6 +164,7 @@ const GreeterSettings = loadQmlLib("GreeterSettings.js");
         "/usr/share/xsessions/awesome.desktop",
         "x11"
     );
+    eq(SessionDiscovery.resolveLaunchCommand(x11, "startx"), ["startx", "awesome"]);
     const sorted = SessionDiscovery.sortSessions([x11, hypr, lerpEntry, lerpEntry]);
     eq(sorted.map(s => s.id), ["hyprlerp", "hyprland", "awesome"]);
     assert.strictEqual(SessionDiscovery.resolveDefaultIndex(sorted, "hyprland"), 1);
@@ -207,9 +212,40 @@ const GreeterSettings = loadQmlLib("GreeterSettings.js");
     assert.strictEqual(cfg.showHostname, false);
     assert.strictEqual(cfg.allowPowerActions, true);
 
-    const state = GreeterSettings.parseState('{"lastUser":"alice","lastSessions":{"alice":"hyprlerp"},"highContrast":true}');
+    const state = GreeterSettings.parseState('{"lastUser":"alice","lastSessions":{"alice":"hyprlerp"},"highContrast":true,"largeText":true,"darkModeOverride":false,"kbLayoutCode":"fr"}');
     const roundtrip = GreeterSettings.parseState(GreeterSettings.serializeState(state));
     eq(roundtrip, plain(state));
+    assert.strictEqual(roundtrip.largeText, true);
+    assert.strictEqual(roundtrip.darkModeOverride, false);
+    assert.strictEqual(roundtrip.kbLayoutCode, "fr");
+
+    // KeyboardLayouts: parsing, short codes, catalog merging, and dynamic layout addition.
+    {
+        assert.strictEqual(KeyboardLayouts.shortCodeFor("English (US)"), "U.S.");
+        assert.strictEqual(KeyboardLayouts.shortCodeFor("French"), "FR");
+        assert.strictEqual(KeyboardLayouts.shortCodeFor("Arabic"), "AR");
+        assert.strictEqual(KeyboardLayouts.shortCodeFor("de"), "DE");
+
+        const cfgKbs = KeyboardLayouts.parseLayoutSpec("us,fr", ",azerty");
+        assert.strictEqual(cfgKbs.length, 2);
+        assert.strictEqual(cfgKbs[0].code, "us");
+        assert.strictEqual(cfgKbs[1].code, "fr");
+        assert.strictEqual(cfgKbs[1].variant, "azerty");
+
+        const merged = KeyboardLayouts.ensureLayoutInList(cfgKbs, "de", "");
+        assert.strictEqual(merged.index, 2);
+        assert.strictEqual(merged.layoutCsv, "us,fr,de");
+        assert.strictEqual(merged.variantCsv, ",azerty,");
+
+        const existing = KeyboardLayouts.ensureLayoutInList(merged.list, "us", "");
+        assert.strictEqual(existing.index, 0);
+        assert.strictEqual(existing.list.length, 3);
+
+        const catalog = KeyboardLayouts.buildCatalog(cfgKbs);
+        assert.strictEqual(catalog[0].configured, true);
+        assert.strictEqual(catalog[1].configured, true);
+        assert.ok(catalog.some(x => x.code === "ar" && x.configured === false));
+    }
 
     const lockedEnv = { LERP_GREETER_PREVIEW: "1", LERP_GREETER_MOCK_2FA: "1", LERP_GREETER_CLOCK: "09:41" };
     const noDebug = GreeterSettings.parseDebugFlags(k => lockedEnv[k] || "");

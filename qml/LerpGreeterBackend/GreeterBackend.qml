@@ -8,6 +8,7 @@ import "GreeterState.js" as GreeterState
 import "SessionDiscovery.js" as SessionDiscovery
 import "UserDiscovery.js" as UserDiscovery
 import "GreeterSettings.js" as GreeterSettings
+import "KeyboardLayouts.js" as KeyboardLayouts
 
 Scope {
     id: backend
@@ -32,20 +33,33 @@ Scope {
     property int userIndex: -1
     property bool customUserMode: false
     property string customUsername: ""
+    property var accountsSessions: ({})
 
     property var sessions: []
     property int sessionIndex: 0
+    property bool hasStartx: false
 
     property string input: ""
     property string hostname: ""
     property string kbLayout: ""
+    property string kbLayoutCode: ""
+    property var kbLayouts: []
+    property var allKbLayouts: KeyboardLayouts.buildCatalog([])
     property int wifiLevel: -1
     property bool ethernet: false
     property bool capsLock: false
     property bool engaged: false
     property bool leaving: false
+
+    property var darkModeOverride: null
     property bool highContrast: false
     property bool reduceMotion: false
+    property bool largeText: false
+    property real zoomLevel: 1.0
+    property bool oskOpen: false
+    property bool hasOrca: false
+    property bool screenReader: false
+
     property string pendingPowerAction: ""
     property date now: new Date()
 
@@ -75,10 +89,14 @@ Scope {
         ? activeUser.wallpaper : config.defaultWallpaper
     readonly property string wallpaperVideo: (activeUser && activeUser.wallpaperVideo)
         ? activeUser.wallpaperVideo : config.defaultWallpaperVideo
-    readonly property bool darkMode: activeUser ? activeUser.darkMode : config.darkMode
+    readonly property bool darkMode: darkModeOverride !== null
+        ? (darkModeOverride === true)
+        : (activeUser ? activeUser.darkMode : config.darkMode)
     readonly property bool use24h: activeUser ? activeUser.use24h : config.use24h
     readonly property var clockCfg: (activeUser && activeUser.clockCfg && Object.keys(activeUser.clockCfg).length > 0)
         ? activeUser.clockCfg : config.clockCfg
+    readonly property string kbShortCode: KeyboardLayouts.shortCodeFor(kbLayoutCode || kbLayout)
+    readonly property bool anyA11yActive: highContrast || largeText || reduceMotion || zoomLevel > 1.01 || oskOpen || screenReader
 
     function poke() {
         engaged = true;
@@ -116,7 +134,8 @@ Scope {
         input = "";
         var u = users[idx];
         applyResult(GreeterState.selectUser(machine, u.username));
-        var si = SessionDiscovery.resolveDefaultIndex(sessions, persisted.lastSessions[u.username] || "");
+        var preferredSession = persisted.lastSessions[u.username] || accountsSessions[u.username] || "";
+        var si = SessionDiscovery.resolveDefaultIndex(sessions, preferredSession);
         if (si >= 0) sessionIndex = si;
         if (u.uiLanguage !== undefined) Qt.uiLanguage = u.uiLanguage || config.uiLanguage || "";
     }
@@ -134,7 +153,10 @@ Scope {
     }
 
     function selectSession(idx) {
-        if (idx >= 0 && idx < sessions.length) sessionIndex = idx;
+        if (idx >= 0 && idx < sessions.length) {
+            sessionIndex = idx;
+            persistState();
+        }
     }
 
     function submit() {
@@ -160,14 +182,14 @@ Scope {
 
     function beginLaunch() {
         leaving = true;
-        persistLoginState();
+        persistState();
         launchTimer.restart();
     }
 
     function executeLaunch() {
         var sess = activeSession;
-        var cmd = sess && sess.command && sess.command.length > 0 ? sess.command : ["Hyprland"];
-        var env = sess && sess.environment ? sess.environment : ["XDG_SESSION_TYPE=wayland"];
+        var cmd = SessionDiscovery.resolveLaunchCommand(sess, hasStartx ? "startx" : "");
+        var env = sess && sess.environment ? sess.environment : ["XDG_SESSION_TYPE=wayland", "XDG_SESSION_CLASS=user"];
         if (liveGreetd) {
             Greetd.launch(cmd, env, true);
         } else {
@@ -180,7 +202,7 @@ Scope {
         if (preview) Qt.quit();
     }
 
-    function persistLoginState() {
+    function persistState() {
         if (preview) return;
         var next = GreeterSettings.parseState(persisted);
         if (activeUsername) {
@@ -190,6 +212,10 @@ Scope {
         }
         next.highContrast = highContrast;
         next.reduceMotion = reduceMotion;
+        next.largeText = largeText;
+        next.screenReader = screenReader;
+        next.darkModeOverride = darkModeOverride;
+        next.kbLayoutCode = kbLayoutCode;
         persisted = next;
         stateWriter.command = [
             "sh", "-c",
@@ -199,9 +225,89 @@ Scope {
         stateWriter.running = true;
     }
 
+    function toggleDarkMode() {
+        darkModeOverride = !darkMode;
+        persistState();
+    }
+
+    function toggleHighContrast() {
+        highContrast = !highContrast;
+        persistState();
+    }
+
+    function toggleReduceMotion() {
+        reduceMotion = !reduceMotion;
+        persistState();
+    }
+
+    function toggleLargeText() {
+        largeText = !largeText;
+        persistState();
+    }
+
+    function toggleOsk() {
+        oskOpen = !oskOpen;
+    }
+
+    function setZoomLevel(level) {
+        var z = Number(level);
+        if (!(z >= 1.0 && z <= 3.0)) z = 1.0;
+        zoomLevel = z;
+        if (!preview) {
+            zoomProc.command = ["hyprctl", "keyword", "cursor:zoom_factor", z.toFixed(2)];
+            zoomProc.running = true;
+        }
+    }
+
+    function applyScreenReader(enabled) {
+        if (preview) return;
+        if (enabled && hasOrca) {
+            if (!orcaProc.running) {
+                orcaProc.command = ["orca", "--replace"];
+                orcaProc.running = true;
+            }
+        } else if (orcaProc.running) {
+            orcaProc.running = false;
+        }
+    }
+
+    function toggleScreenReader() {
+        if (!hasOrca && !preview) return;
+        screenReader = !screenReader;
+        applyScreenReader(screenReader);
+        persistState();
+    }
+
+    function selectKeyboardLayout(code, variant) {
+        var merged = KeyboardLayouts.ensureLayoutInList(kbLayouts, code, variant || "");
+        if (merged.index < 0) return;
+        kbLayouts = merged.list;
+        allKbLayouts = KeyboardLayouts.buildCatalog(kbLayouts);
+        var chosen = kbLayouts[merged.index];
+        kbLayoutCode = chosen.code;
+        kbLayout = chosen.label;
+        persistState();
+        if (preview) return;
+        kbApplyProc.command = [
+            "sh", "-c",
+            'hyprctl --batch "keyword input:kb_layout $1; keyword input:kb_variant $2" >/dev/null 2>&1 || true; hyprctl switchxkblayout all "$3" >/dev/null 2>&1 || true',
+            "lerp-greeter-kb", merged.layoutCsv, merged.variantCsv, String(merged.index)
+        ];
+        kbApplyProc.running = true;
+    }
+
     function cycleKeyboardLayout() {
+        if (kbLayouts.length > 1) {
+            var cur = 0;
+            for (var i = 0; i < kbLayouts.length; i++) {
+                if (kbLayouts[i].code === kbLayoutCode) { cur = i; break; }
+            }
+            var next = kbLayouts[(cur + 1) % kbLayouts.length];
+            selectKeyboardLayout(next.code, next.variant);
+            return;
+        }
         if (preview) {
-            kbLayout = kbLayout === "Arabic" ? "English (US)" : "Arabic";
+            selectKeyboardLayout(kbLayoutCode === "ar" ? "us" : "ar", "");
             return;
         }
         kbSwitcher.running = true;
@@ -224,7 +330,12 @@ Scope {
     }
 
     function checkCaps() {
+        if (preview) return;
         if (!capsProc.running) capsProc.running = true;
+    }
+
+    function togglePreviewCaps() {
+        if (preview) capsLock = !capsLock;
     }
 
     readonly property string discoveryScript: [
@@ -237,18 +348,59 @@ Scope {
         '  [ -n "$sig" ] && wifi=$sig',
         '  nmcli -t -f TYPE,STATE dev 2>/dev/null | grep -q "^ethernet:connected$" && eth=1',
         'fi',
-        'kb=""',
+        'kb=""; kblayouts=""; kbvariants=""; caps="0"',
         'if command -v hyprctl >/dev/null 2>&1; then',
-        '  kb=$(hyprctl devices -j 2>/dev/null | jq -r \'[.keyboards[]? | select(.main==true) | .active_keymap][0] // [.keyboards[]?.active_keymap][0] // ""\' 2>/dev/null || true)',
+        '  devs=$(hyprctl devices -j 2>/dev/null || true)',
+        '  if [ -n "$devs" ]; then',
+        '    kb=$(printf "%s" "$devs" | jq -r \'[.keyboards[]? | select(.main==true) | .active_keymap][0] // [.keyboards[]?.active_keymap][0] // ""\' 2>/dev/null || true)',
+        '    kblayouts=$(printf "%s" "$devs" | jq -r \'[.keyboards[]? | select(.main==true) | .layout][0] // [.keyboards[]?.layout][0] // ""\' 2>/dev/null || true)',
+        '    kbvariants=$(printf "%s" "$devs" | jq -r \'[.keyboards[]? | select(.main==true) | .variant][0] // [.keyboards[]?.variant][0] // ""\' 2>/dev/null || true)',
+        '    caps=$(printf "%s" "$devs" | jq -r \'if ([.keyboards[]? | select(.main==true) | .capsLock][0] // false) then "1" else "0" end\' 2>/dev/null || printf "0")',
+        '  fi',
         'fi',
+        'if [ -z "$kblayouts" ] && [ -r /etc/X11/xorg.conf.d/00-keyboard.conf ]; then',
+        '  kblayouts=$(awk \'/Option[[:space:]]+"XkbLayout"/{gsub(/"/,"",$3); print $3; exit}\' /etc/X11/xorg.conf.d/00-keyboard.conf 2>/dev/null || true)',
+        '  kbvariants=$(awk \'/Option[[:space:]]+"XkbVariant"/{gsub(/"/,"",$3); print $3; exit}\' /etc/X11/xorg.conf.d/00-keyboard.conf 2>/dev/null || true)',
+        'fi',
+        'if [ -z "$kblayouts" ] && [ -r /etc/vconsole.conf ]; then',
+        '  kblayouts=$(awk -F= \'/^XKBLAYOUT=/{gsub(/"/,"",$2); print $2; exit}\' /etc/vconsole.conf 2>/dev/null || true)',
+        '  kbvariants=$(awk -F= \'/^XKBVARIANT=/{gsub(/"/,"",$2); print $2; exit}\' /etc/vconsole.conf 2>/dev/null || true)',
+        'fi',
+        'if [ "$caps" != "1" ]; then',
+        '  grep -q \'^1$\' /sys/class/leds/*capslock/brightness 2>/dev/null && caps="1" || true',
+        'fi',
+        'has_startx=0; command -v startx >/dev/null 2>&1 && has_startx=1',
+        'has_orca=0; command -v orca >/dev/null 2>&1 && has_orca=1',
+        'exec_ok() {',
+        '  f=$1',
+        '  te=$(awk -F= \'/^TryExec=/{print substr($0, 9); exit}\' "$f" 2>/dev/null || true)',
+        '  if [ -n "$te" ]; then',
+        '    case "$te" in /*) [ -x "$te" ] ;; *) command -v "$te" >/dev/null 2>&1 ;; esac',
+        '    return $?',
+        '  fi',
+        '  ex=$(awk -F= \'/^Exec=/{print substr($0, 6); exit}\' "$f" 2>/dev/null | awk \'{gsub(/^["\x27]|["\x27]$/, "", $1); print $1}\')',
+        '  [ -n "$ex" ] || return 1',
+        '  case "$ex" in /*) [ -x "$ex" ] ;; *) command -v "$ex" >/dev/null 2>&1 ;; esac',
+        '}',
         'jq -n \\',
         '  --arg hostname "$host" \\',
         '  --arg wifi "$wifi" \\',
         '  --arg eth "$eth" \\',
         '  --arg kb "$kb" \\',
+        '  --arg kblayouts "$kblayouts" \\',
+        '  --arg kbvariants "$kbvariants" \\',
+        '  --arg caps "$caps" \\',
+        '  --arg hasStartx "$has_startx" \\',
+        '  --arg hasOrca "$has_orca" \\',
         '  --arg config "$(read_or_empty "$etc/config.json")" \\',
         '  --arg state "$(read_or_empty "$state/state.json")" \\',
         '  --arg passwd "$(read_or_empty /etc/passwd)" \\',
+        '  --argjson accounts "$(for f in /var/lib/AccountsService/users/*; do',
+        '      [ -r "$f" ] || continue',
+        '      u=$(basename "$f")',
+        '      xsess=$(awk -F= \'/^(Session|XSession)=/{print $2; exit}\' "$f" 2>/dev/null || true)',
+        '      [ -n "$xsess" ] && jq -n --arg u "$u" --arg s "$xsess" \'{user:$u,session:$s}\'',
+        '    done | jq -s .)" \\',
         '  --argjson profiles "$(for d in "$cache"/users/*; do',
         '      [ -d "$d" ] || continue',
         '      u=$(basename "$d")',
@@ -257,15 +409,17 @@ Scope {
         '      av=""; for f in "$d"/avatar "$d"/avatar.* "/var/lib/AccountsService/icons/$u"; do [ -r "$f" ] && { av=$f; break; }; done',
         '      jq -n --arg u "$u" --arg p "$p" --arg wp "$wp" --arg av "$av" \'{user:$u,profile:$p,wallpaper:$wp,avatar:$av}\'',
         '    done | jq -s .)" \\',
-        '  --argjson sessions "$(for pair in "wayland:$wl" "x11:$xs"; do',
+        '  --argjson sessions "$(for pair in "wayland:$wl" "wayland:/usr/local/share/wayland-sessions" "x11:$xs" "x11:/usr/local/share/xsessions"; do',
         '      t=${pair%%:*}; dir=${pair#*:}',
         '      [ -d "$dir" ] || continue',
+        '      if [ "$t" = "x11" ] && [ "$has_startx" -eq 0 ]; then continue; fi',
         '      for f in "$dir"/*.desktop; do',
         '        [ -r "$f" ] || continue',
+        '        exec_ok "$f" || continue',
         '        jq -n --arg path "$f" --arg type "$t" --arg text "$(cat "$f" 2>/dev/null || true)" \'{path:$path,type:$type,text:$text}\'',
         '      done',
         '    done | jq -s .)" \\',
-        '  \'{hostname:$hostname,wifi:$wifi,eth:$eth,kb:$kb,config:$config,state:$state,passwd:$passwd,profiles:$profiles,sessions:$sessions}\''
+        '  \'{hostname:$hostname,wifi:$wifi,eth:$eth,kb:$kb,kblayouts:$kblayouts,kbvariants:$kbvariants,caps:$caps,hasStartx:$hasStartx,hasOrca:$hasOrca,config:$config,state:$state,passwd:$passwd,accounts:$accounts,profiles:$profiles,sessions:$sessions}\''
     ].join("\n")
 
     property string mockStage: ""
@@ -298,8 +452,13 @@ Scope {
 
     function loadPreviewFixtures() {
         hostname = "lerp-preview";
+        kbLayouts = KeyboardLayouts.parseLayoutSpec("us,fr,ar", "");
+        allKbLayouts = KeyboardLayouts.buildCatalog(kbLayouts);
+        kbLayoutCode = "us";
         kbLayout = "English (US)";
         wifiLevel = 3;
+        hasStartx = true;
+        hasOrca = true;
         users = [
             {
                 username: "alex",
@@ -323,7 +482,23 @@ Scope {
                 comment: "Lerp desktop session (hyprlerp)",
                 command: ["hyprlerp-session"],
                 sessionType: "wayland",
-                environment: ["XDG_SESSION_TYPE=wayland", "XDG_CURRENT_DESKTOP=Hyprland"]
+                environment: ["XDG_SESSION_TYPE=wayland", "XDG_SESSION_CLASS=user", "XDG_CURRENT_DESKTOP=Hyprland", "DESKTOP_SESSION=hyprlerp"]
+            },
+            {
+                id: "gnome",
+                name: "GNOME",
+                comment: "This session logs you into GNOME",
+                command: ["gnome-session"],
+                sessionType: "wayland",
+                environment: ["XDG_SESSION_TYPE=wayland", "XDG_SESSION_CLASS=user", "XDG_CURRENT_DESKTOP=GNOME", "DESKTOP_SESSION=gnome"]
+            },
+            {
+                id: "plasma",
+                name: "Plasma (Wayland)",
+                comment: "Plasma by KDE",
+                command: ["startplasma-wayland"],
+                sessionType: "wayland",
+                environment: ["XDG_SESSION_TYPE=wayland", "XDG_SESSION_CLASS=user", "XDG_CURRENT_DESKTOP=KDE", "DESKTOP_SESSION=plasma"]
             },
             {
                 id: "hyprland",
@@ -331,7 +506,7 @@ Scope {
                 comment: "Stock Hyprland fallback",
                 command: ["Hyprland"],
                 sessionType: "wayland",
-                environment: ["XDG_SESSION_TYPE=wayland", "XDG_CURRENT_DESKTOP=Hyprland"]
+                environment: ["XDG_SESSION_TYPE=wayland", "XDG_SESSION_CLASS=user", "XDG_CURRENT_DESKTOP=Hyprland", "DESKTOP_SESSION=hyprland"]
             }
         ];
         selectUserByIndex(0);
@@ -343,10 +518,38 @@ Scope {
         persisted = GreeterSettings.parseState(doc.state || "");
         highContrast = persisted.highContrast;
         reduceMotion = persisted.reduceMotion;
+        largeText = persisted.largeText;
+        darkModeOverride = persisted.darkModeOverride;
+        hasStartx = doc.hasStartx === "1";
+        hasOrca = doc.hasOrca === "1";
+        screenReader = persisted.screenReader && hasOrca;
+        if (screenReader) applyScreenReader(true);
+
         hostname = (doc.hostname || "").trim();
-        kbLayout = (doc.kb || "").trim();
+        capsLock = doc.caps === "1";
         wifiLevel = GreeterSettings.wifiLevel(doc.wifi || "-1");
         ethernet = doc.eth === "1";
+
+        var parsedKbs = KeyboardLayouts.parseLayoutSpec(doc.kblayouts || "", doc.kbvariants || "");
+        if (parsedKbs.length === 0) parsedKbs = KeyboardLayouts.parseLayoutSpec("us", "");
+        kbLayouts = parsedKbs;
+        allKbLayouts = KeyboardLayouts.buildCatalog(kbLayouts);
+        kbLayout = (doc.kb || "").trim();
+        var matched = KeyboardLayouts.lookupByName(kbLayout);
+        kbLayoutCode = matched ? matched.code : (kbLayouts.length > 0 ? kbLayouts[0].code : "us");
+        if (!kbLayout && kbLayouts.length > 0) kbLayout = kbLayouts[0].label;
+
+        if (persisted.kbLayoutCode && persisted.kbLayoutCode !== kbLayoutCode) {
+            selectKeyboardLayout(persisted.kbLayoutCode, "");
+        }
+
+        var acctMap = {};
+        var accts = Array.isArray(doc.accounts) ? doc.accounts : [];
+        for (var a = 0; a < accts.length; a++) {
+            if (accts[a] && accts[a].user && accts[a].session)
+                acctMap[accts[a].user] = accts[a].session;
+        }
+        accountsSessions = acctMap;
 
         var profileMap = {};
         var profs = Array.isArray(doc.profiles) ? doc.profiles : [];
@@ -413,7 +616,12 @@ Scope {
         function onRawEvent(event) {
             if (event.name === "activelayout") {
                 var parts = String(event.data || "").split(",");
-                if (parts.length >= 2) backend.kbLayout = parts[parts.length - 1].trim();
+                if (parts.length >= 2) {
+                    var name = parts[parts.length - 1].trim();
+                    backend.kbLayout = name;
+                    var matched = KeyboardLayouts.lookupByName(name);
+                    if (matched) backend.kbLayoutCode = matched.code;
+                }
             }
         }
     }
@@ -470,7 +678,14 @@ Scope {
 
     Process {
         id: capsProc
-        command: ["sh", "-c", "grep -q '^1$' /sys/class/leds/*capslock/brightness 2>/dev/null && echo 1 || echo 0"]
+        command: [
+            "sh", "-c",
+            'if command -v hyprctl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then ' +
+            '  c=$(hyprctl devices -j 2>/dev/null | jq -r \'if ([.keyboards[]? | select(.main==true) | .capsLock][0] // false) then "1" else "0" end\' 2>/dev/null || true); ' +
+            '  if [ "$c" = "1" ] || [ "$c" = "0" ]; then printf "%s\\n" "$c"; exit 0; fi; ' +
+            'fi; ' +
+            'grep -q "^1$" /sys/class/leds/*capslock/brightness 2>/dev/null && echo 1 || echo 0'
+        ]
         stdout: StdioCollector {
             onStreamFinished: backend.capsLock = text.trim() === "1"
         }
@@ -481,6 +696,9 @@ Scope {
         command: ["hyprctl", "switchxkblayout", "all", "next"]
     }
 
+    Process { id: kbApplyProc }
+    Process { id: zoomProc }
+    Process { id: orcaProc }
     Process { id: stateWriter }
     Process { id: powerProc }
 
