@@ -15,9 +15,9 @@ ShellRoot {
         if ("watchFiles" in Quickshell) Quickshell.watchFiles = false;
     }
 
-    Repeater {
+    Variants {
         model: Quickshell.screens
-        delegate: PanelWindow {
+        PanelWindow {
             required property var modelData
             screen: modelData
             anchors { top: true; bottom: true; left: true; right: true }

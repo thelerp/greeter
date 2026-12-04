@@ -14,7 +14,8 @@ export LERP_GREETER_UI="${LERP_GREETER_UI:-$greeter_dir/ui}"
 export LERP_GREETER_ETC="$etc_dir"
 export LERP_GREETER_STATE="$state_dir"
 export LERP_GREETER_CACHE="$cache_dir"
-export QML_IMPORT_PATH="$greeter_dir/qml${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}"
+export PATH="/opt/lerp/current/bin:$PATH"
+export QML_IMPORT_PATH="$greeter_dir/qml:/opt/lerp/current/qml${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}"
 export XDG_CONFIG_HOME="$greeter_dir"
 export XDG_STATE_HOME="$state_dir"
 export XDG_CACHE_HOME="${XDG_RUNTIME_DIR:-/tmp}/lerp-greeter-cache"
@@ -26,9 +27,9 @@ export XCURSOR_SIZE="${XCURSOR_SIZE:-24}"
 unset LERP_GREETER_DEBUG LERP_GREETER_PREVIEW LERP_GREETER_MOCK_FAIL LERP_GREETER_MOCK_2FA LERP_GREETER_CLOCK
 
 pick_compositor() {
-    for cand in /usr/local/lib/hyprlerp/bin/Hyprland /opt/hyprlerp/bin/Hyprland /usr/bin/Hyprland; do
+    for cand in /opt/lerp/current/bin/Hyprland /usr/local/lib/hyprlerp/bin/Hyprland /opt/hyprlerp/bin/Hyprland /usr/bin/Hyprland; do
         if [ -x "$cand" ]; then
-            if command -v ldd >/dev/null 2>&1 && ldd "$cand" 2>/dev/null | grep -q 'not found'; then
+            if command -v ldd >/dev/null 2>&1 && env -u LD_LIBRARY_PATH ldd "$cand" 2>/dev/null | grep -q 'not found'; then
                 continue
             fi
             printf '%s\n' "$cand"

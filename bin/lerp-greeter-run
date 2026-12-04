@@ -7,9 +7,19 @@ greeter_dir=${LERP_GREETER_DIR:-/usr/share/lerp-greeter}
 ui_dir=${LERP_GREETER_UI:-$greeter_dir/ui}
 [ -r "$ui_dir/shell.qml" ] || ui_dir="$greeter_dir/qml/fallback"
 state_dir=${LERP_GREETER_STATE:-/var/lib/lerp-greeter}
-qs_bin=${LERP_GREETER_QS:-$(command -v qs 2>/dev/null || printf '/usr/bin/qs')}
+export PATH="/opt/lerp/current/bin:$PATH"
+qs_bin=${LERP_GREETER_QS:-}
+if [ -z "$qs_bin" ]; then
+    for cand in /opt/lerp/current/bin/qs /usr/bin/qs; do
+        if [ -x "$cand" ]; then
+            qs_bin=$cand
+            break
+        fi
+    done
+    [ -n "$qs_bin" ] || qs_bin=$(command -v qs 2>/dev/null || printf '/usr/bin/qs')
+fi
 
-export QML_IMPORT_PATH="$greeter_dir/qml${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}"
+export QML_IMPORT_PATH="$greeter_dir/qml:/opt/lerp/current/qml${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}"
 QSG_DISTANCEFIELD_ANTIALIASING=${QSG_DISTANCEFIELD_ANTIALIASING:-gray}
 export QSG_DISTANCEFIELD_ANTIALIASING
 MALLOC_CONF=${MALLOC_CONF:-narenas:2,dirty_decay_ms:1000,muzzy_decay_ms:1000}

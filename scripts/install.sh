@@ -116,7 +116,7 @@ for req in "$BACKEND_QML_SRC/LerpGreeterBackend/qmldir" "$BACKEND_QML_SRC/LerpGr
 done
 
 if [[ -z "$ROOT_PREFIX" ]]; then
-    PATH="/opt/lerp/current/bin:$PATH"
+    PATH="/opt/lerp/current/bin:/usr/local/sbin:/usr/sbin:/sbin:$PATH"
     missing=()
     for cmd in greetd qs Hyprland jq; do
         command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
@@ -128,6 +128,16 @@ if [[ -z "$ROOT_PREFIX" ]]; then
             exit 1
         fi
     fi
+fi
+
+GREETER_USER="greeter"
+if [[ -z "$ROOT_PREFIX" ]]; then
+    for cand in greeter _greetd greetd; do
+        if id -u "$cand" >/dev/null 2>&1; then
+            GREETER_USER="$cand"
+            break
+        fi
+    done
 fi
 
 run_priv install -d -m 0755 "$TARGET_SHARE" "$TARGET_BIN" "$TARGET_ETC" "$TARGET_SESSIONS"
@@ -146,8 +156,9 @@ fi
 
 run_priv install -d -m 0750 "$TARGET_STATE"
 run_priv install -d -m 0755 "$TARGET_CACHE" "$TARGET_CACHE/users"
-if [[ -z "$ROOT_PREFIX" ]] && id -u greeter >/dev/null 2>&1; then
-    run_priv chown greeter:greeter "$TARGET_STATE"
+if [[ -z "$ROOT_PREFIX" ]] && id -u "$GREETER_USER" >/dev/null 2>&1; then
+    greeter_group=$(id -gn "$GREETER_USER")
+    run_priv chown "${GREETER_USER}:${greeter_group}" "$TARGET_STATE"
 fi
 
 tmp_cfg=$(mktemp "${TMPDIR:-/tmp}/lerp-greetd.XXXXXX")
@@ -174,10 +185,10 @@ user = "$SEAMLESS_USER"
 
 EOF
     fi
-    cat <<'EOF'
+    cat <<EOF
 [default_session]
 command = "/usr/local/bin/lerp-greeter-session"
-user = "greeter"
+user = "$GREETER_USER"
 EOF
 } >"$tmp_cfg"
 
