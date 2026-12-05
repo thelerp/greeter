@@ -1,35 +1,35 @@
 # greeter
 
-Presentation-agnostic **`greetd`** Wayland greeter backend for [Lerp](https://github.com/thelerp), paired with swappable visual frontends (such as the macOS-inspired look in [`mac/config/quickshell/LerpGreeter`](https://github.com/thelerp/mac)).
+Wayland `greetd` greeter backend for [Lerp](https://github.com/thelerp). Pairs with a visual frontend like [`mac/config/quickshell/LerpGreeter`](https://github.com/thelerp/mac), or falls back to a minimal built-in UI.
 
 | Path | Contents |
 | --- | --- |
-| `qml/LerpGreeterBackend/` | Shared `LerpGreeterBackend` QML module (`GreeterBackend.qml`, `GreeterState.js`, `SessionDiscovery.js`, `UserDiscovery.js`, `GreeterSettings.js`) |
-| `qml/fallback/` | Minimal boot-safe fallback UI when no visual frontend theme is installed |
-| `config/hyprland.lua` | Locked-down Hyprland Lua config run under the unprivileged `greeter` user |
-| `bin/` | `lerp-greeter-session` (`greetd` entrypoint), `lerp-greeter-run` (crash fallback runner), `lerp-greeter-sync` (opt-in user appearance sync) |
-| `scripts/install.sh` | System installer (`--theme DIR`, `--seamless`, `--dry-run`, `--uninstall`) |
-| `tests/` | Offline backend logic, hardening/lint, sync, and staging installer test suite (`tests/run.sh`) |
+| `qml/LerpGreeterBackend/` | `LerpGreeterBackend` QML module (`GreeterBackend.qml`, `GreeterState.js`, `SessionDiscovery.js`, `UserDiscovery.js`, `GreeterSettings.js`, `discover.sh`) |
+| `qml/fallback/` | Minimal fallback UI when no theme is installed |
+| `config/hyprland.lua` | Locked-down Hyprland config run under the `greeter` user |
+| `bin/` | `lerp-greeter-session`, `lerp-greeter-run` (crash fallback runner), `lerp-greeter-sync` (appearance sync) |
+| `scripts/install.sh` | System installer (`--theme DIR`, `--seamless`, `--dry-run`, `--uninstall`), also configures `pam_gnome_keyring` in `/etc/pam.d/greetd` |
+| `tests/` | Offline backend, lint, sync, and staging installer tests (`tests/run.sh`) |
 
-## Preview (without touching `/etc/greetd`)
+## Preview
 
-Preview with the macOS look from `../mac`:
+Preview without touching `/etc/greetd`:
 
 ```sh
-QML_IMPORT_PATH=$PWD/qml LERP_GREETER_DEBUG=1 LERP_GREETER_PREVIEW=1 \
+QML_IMPORT_PATH=$PWD/qml:$PWD/../mac/config/quickshell LERP_GREETER_DEBUG=1 LERP_GREETER_PREVIEW=1 \
   qs -p ../mac/config/quickshell/LerpGreeter
 ```
 
 ## Install
 
-Requires `greetd`, `quickshell` (`>= 0.3.2`), `hyprland`, and `jq`. Automatically picks up `../mac/config/quickshell/LerpGreeter` as the default visual theme (override with `--theme DIR`):
+Needs `greetd`, `quickshell` (`>= 0.3.2`), `hyprland`, and `jq`. Picks up `../mac/config/quickshell/LerpGreeter` automatically (or pass `--theme DIR`):
 
 ```sh
 ./scripts/install.sh --dry-run
 ./scripts/install.sh
 ```
 
-For single-user LUKS-encrypted machines, pass `--seamless` (or `--seamless <user>`). Sync your wallpaper, avatar, dark mode, and monitor/keyboard overrides opt-in with `lerp-greeter-sync --system`.
+Pass `--seamless` (or `--seamless <user>`) for single-user LUKS auto-login. Mirror your wallpaper, avatar, dark mode, and monitor/keyboard settings with `lerp-greeter-sync --system`.
 
 ## Test
 
@@ -39,4 +39,4 @@ sh tests/run.sh
 
 ## License
 
-GNU General Public License v3.0 or later (`GPL-3.0-or-later`); see [`LICENSE`](LICENSE).
+`GPL-3.0-or-later`, see [`LICENSE`](LICENSE).
