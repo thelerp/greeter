@@ -42,6 +42,10 @@ while (($#)); do
             if (($# >= 2)) && [[ "$2" != --* ]]; then
                 SEAMLESS_USER="$2"
                 shift
+                if [[ -z "$SEAMLESS_USER" ]]; then
+                    echo "install: invalid --seamless username" >&2
+                    exit 2
+                fi
             else
                 SEAMLESS_USER="${SUDO_USER:-${USER:-$(id -un)}}"
             fi
@@ -56,6 +60,13 @@ while (($#)); do
     esac
     shift
 done
+
+if [[ -n "$SEAMLESS_USER" ]]; then
+    if [[ "$SEAMLESS_USER" == "." || "$SEAMLESS_USER" == ".." || ! "$SEAMLESS_USER" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+        echo "install: invalid --seamless username: $SEAMLESS_USER" >&2
+        exit 2
+    fi
+fi
 
 run_priv() {
     if ((DRY_RUN)); then
@@ -111,7 +122,7 @@ if [[ -z "$THEME_DIR" ]]; then
     fi
 fi
 
-for req in "$BACKEND_QML_SRC/LerpGreeterBackend/qmldir" "$BACKEND_QML_SRC/LerpGreeterBackend/GreeterBackend.qml" "$THEME_DIR/shell.qml" "$HYPR_SRC" "$SESSION_BIN_SRC" "$RUN_BIN_SRC" "$SYNC_BIN_SRC"; do
+for req in "$BACKEND_QML_SRC/LerpGreeterBackend/qmldir" "$BACKEND_QML_SRC/LerpGreeterBackend/GreeterBackend.qml" "$BACKEND_QML_SRC/LerpGreeterBackend/discover.sh" "$THEME_DIR/shell.qml" "$HYPR_SRC" "$SESSION_BIN_SRC" "$RUN_BIN_SRC" "$SYNC_BIN_SRC"; do
     [[ -r "$req" ]] || { echo "install: missing required source file: $req" >&2; exit 1; }
 done
 
@@ -145,6 +156,11 @@ run_priv rm -rf "$TARGET_SHARE"
 run_priv install -d -m 0755 "$TARGET_SHARE/qml" "$TARGET_SHARE/ui"
 run_priv cp -a "$BACKEND_QML_SRC/." "$TARGET_SHARE/qml/"
 run_priv cp -a "$THEME_DIR/." "$TARGET_SHARE/ui/"
+SURFACE_KIT_DIR="$(dirname -- "$THEME_DIR")/LerpSurfaceKit"
+if [[ -d "$SURFACE_KIT_DIR" ]]; then
+    run_priv install -d -m 0755 "$TARGET_SHARE/LerpSurfaceKit"
+    run_priv cp -a "$SURFACE_KIT_DIR/." "$TARGET_SHARE/LerpSurfaceKit/"
+fi
 run_priv install -m 0644 "$HYPR_SRC" "$TARGET_SHARE/hyprland.lua"
 run_priv install -m 0755 "$SESSION_BIN_SRC" "$TARGET_BIN/lerp-greeter-session"
 run_priv install -m 0755 "$RUN_BIN_SRC" "$TARGET_BIN/lerp-greeter-run"

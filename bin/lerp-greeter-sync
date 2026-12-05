@@ -39,29 +39,48 @@ done
 
 command -v jq >/dev/null 2>&1 || { echo "lerp-greeter-sync: jq is required" >&2; exit 1; }
 
+case "$user_name" in
+    ""|"."|".."|*[!a-zA-Z0-9._-]*)
+        echo "lerp-greeter-sync: invalid username: $user_name" >&2
+        exit 2
+        ;;
+esac
+
 conf="$cfg_home/lerp/config.json"
 user_dir="$cache_dir/users/$user_name"
 
-cfg_val() {
-    if [ -r "$conf" ]; then
-        jq -r "$1 // empty" "$conf" 2>/dev/null || true
-    fi
-}
-
-wallpaper=$(cfg_val '.bar.wallpaperPath')
-dark_mode=$(cfg_val 'if .bar.darkMode == false then "false" else "true" end')
-[ -n "$dark_mode" ] || dark_mode="true"
-variant=$(cfg_val '.appearance.variant')
-[ "$variant" = "lerp" ] || variant="classic"
-use24h=$(cfg_val 'if .bar.use24h == false then "false" else "true" end')
-[ -n "$use24h" ] || use24h="true"
-ui_lang=$(cfg_val '.bar.uiLanguage')
-[ "$ui_lang" = "auto" ] && ui_lang=""
+wallpaper=""
+dark_mode="true"
+variant="classic"
+use24h="true"
+ui_lang=""
 clock_json="{}"
 if [ -r "$conf" ]; then
-    cj=$(jq -c '.bar.clock // {}' "$conf" 2>/dev/null || printf '{}')
-    [ -n "$cj" ] && clock_json=$cj
+    cfg_out=$(jq -r '
+        (.bar.wallpaperPath // "" | tostring | gsub("[\r\n]"; "")),
+        (if .bar.darkMode == false then "false" else "true" end),
+        (if .appearance.variant == "lerp" then "lerp" else "classic" end),
+        (if .bar.use24h == false then "false" else "true" end),
+        ((.bar.uiLanguage // "" | tostring) | if . == "auto" then "" else gsub("[\r\n]"; "") end),
+        ((.bar.clock // {}) | tojson)
+    ' "$conf" 2>/dev/null || true)
+    if [ -n "$cfg_out" ]; then
+        {
+            IFS= read -r wallpaper || true
+            IFS= read -r dark_mode || true
+            IFS= read -r variant || true
+            IFS= read -r use24h || true
+            IFS= read -r ui_lang || true
+            IFS= read -r clock_json || true
+        } <<EOF
+$cfg_out
+EOF
+    fi
 fi
+[ "$dark_mode" = "false" ] || dark_mode="true"
+[ "$variant" = "lerp" ] || variant="classic"
+[ "$use24h" = "false" ] || use24h="true"
+[ -n "$clock_json" ] || clock_json="{}"
 
 avatar=""
 for cand in "$HOME/.face" "$HOME/.face.icon" "/var/lib/AccountsService/icons/$user_name"; do
@@ -176,6 +195,10 @@ if [ "$sync_system" -eq 1 ]; then
         src="$cfg_home/hypr/conf.d/${pair%%:*}"
         dst="$etc_dir/${pair#*:}"
         if [ -r "$src" ]; then
+            if command -v luac >/dev/null 2>&1 && ! luac -p "$src" >/dev/null 2>&1; then
+                echo "lerp-greeter-sync: refusing to deploy invalid Lua file: $src" >&2
+                exit 1
+            fi
             run_write "$etc_dir" install -m 0644 "$src" "$dst"
         fi
     done

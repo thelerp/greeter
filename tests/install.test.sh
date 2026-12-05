@@ -15,6 +15,7 @@ fi
 sh -n "$ROOT/bin/lerp-greeter-session" || fail "sh -n failed on lerp-greeter-session"
 sh -n "$ROOT/bin/lerp-greeter-run" || fail "sh -n failed on lerp-greeter-run"
 sh -n "$ROOT/bin/lerp-greeter-sync" || fail "sh -n failed on lerp-greeter-sync"
+sh -n "$ROOT/qml/LerpGreeterBackend/discover.sh" || fail "sh -n failed on discover.sh"
 bash -n "$ROOT/scripts/install.sh" || fail "bash -n failed on scripts/install.sh"
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/lerp-greeter-test.XXXXXX")
@@ -58,9 +59,47 @@ PROFILE="$TMP/cache/users/testuser/profile.json"
 jq -e '.variant == "lerp" and .darkMode == false and .use24h == false and .clockCfg.size == 140' "$PROFILE" >/dev/null \
     || fail "profile.json contents unexpected"
 
+for bad_user in "." ".." "../evil" "bad/user" "bad user"; do
+    if LERP_GREETER_USER="$bad_user" "$ROOT/bin/lerp-greeter-sync" --dry-run \
+        --cache-dir "$TMP/cache" --etc-dir "$TMP/etc" >/dev/null 2>&1; then
+        fail "sync accepted invalid username: $bad_user"
+    fi
+done
+
+if command -v luac >/dev/null 2>&1; then
+    printf 'this is not valid lua ((( \n' >"$XDG_CONFIG_HOME/hypr/conf.d/00-monitors.lua"
+    if LERP_GREETER_USER=testuser "$ROOT/bin/lerp-greeter-sync" --system \
+        --cache-dir "$TMP/cache" --etc-dir "$TMP/etc" >/dev/null 2>&1; then
+        fail "sync --system deployed invalid Lua file"
+    fi
+fi
+
+cat >"$XDG_CONFIG_HOME/lerp/config.json" <<EOF
+{
+  "appearance": { "variant": "lerp" },
+  "bar": {
+    "darkMode": false,
+    "use24h": false,
+    "uiLanguage": "auto",
+    "clock": { "size": 120 }
+  }
+}
+EOF
+LERP_GREETER_USER=emptywall "$ROOT/bin/lerp-greeter-sync" \
+    --cache-dir "$TMP/cache" --etc-dir "$TMP/etc" >/dev/null
+jq -e '.wallpaper == "" and .variant == "lerp" and .darkMode == false and .use24h == false and .uiLanguage == "" and .clockCfg.size == 120' \
+    "$TMP/cache/users/emptywall/profile.json" >/dev/null \
+    || fail "profile.json with empty wallpaperPath unexpected"
+
 STAGE="$TMP/stage"
 mkdir -p "$STAGE/etc/greetd"
 printf '[terminal]\nvt = 1\n# original\n' >"$STAGE/etc/greetd/config.toml"
+
+for bad_user in "." ".." "../evil" 'bad"user' "bad user"; do
+    if bash "$ROOT/scripts/install.sh" --dry-run --root "$STAGE" --seamless "$bad_user" >/dev/null 2>&1; then
+        fail "install accepted invalid --seamless username: $bad_user"
+    fi
+done
 
 bash "$ROOT/scripts/install.sh" --dry-run --root "$STAGE" >/dev/null
 [ ! -e "$STAGE/usr/share/lerp-greeter/ui/shell.qml" ] || fail "install --dry-run wrote files"
@@ -68,7 +107,9 @@ bash "$ROOT/scripts/install.sh" --dry-run --root "$STAGE" >/dev/null
 bash "$ROOT/scripts/install.sh" --root "$STAGE" --seamless testuser >/dev/null
 [ -f "$STAGE/usr/share/lerp-greeter/qml/LerpGreeterBackend/qmldir" ] || fail "missing staged LerpGreeterBackend/qmldir"
 [ -f "$STAGE/usr/share/lerp-greeter/qml/LerpGreeterBackend/GreeterBackend.qml" ] || fail "missing staged GreeterBackend.qml"
+[ -f "$STAGE/usr/share/lerp-greeter/qml/LerpGreeterBackend/discover.sh" ] || fail "missing staged discover.sh"
 [ -f "$STAGE/usr/share/lerp-greeter/ui/shell.qml" ] || fail "missing staged ui/shell.qml"
+[ -f "$STAGE/usr/share/lerp-greeter/LerpSurfaceKit/qmldir" ] || fail "missing staged LerpSurfaceKit/qmldir"
 [ -f "$STAGE/usr/share/lerp-greeter/hyprland.lua" ] || fail "missing staged hyprland.lua"
 [ -x "$STAGE/usr/local/bin/lerp-greeter-session" ] || fail "missing staged lerp-greeter-session"
 [ -x "$STAGE/usr/local/bin/lerp-greeter-run" ] || fail "missing staged lerp-greeter-run"
