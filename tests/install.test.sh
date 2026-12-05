@@ -92,8 +92,14 @@ jq -e '.wallpaper == "" and .variant == "lerp" and .darkMode == false and .use24
     || fail "profile.json with empty wallpaperPath unexpected"
 
 STAGE="$TMP/stage"
-mkdir -p "$STAGE/etc/greetd"
+mkdir -p "$STAGE/etc/greetd" "$STAGE/etc/pam.d"
 printf '[terminal]\nvt = 1\n# original\n' >"$STAGE/etc/greetd/config.toml"
+cat >"$STAGE/etc/pam.d/greetd" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+account    include      system-local-login
+session    include      system-local-login
+EOF
 
 for bad_user in "." ".." "../evil" 'bad"user' "bad user"; do
     if bash "$ROOT/scripts/install.sh" --dry-run --root "$STAGE" --seamless "$bad_user" >/dev/null 2>&1; then
@@ -109,17 +115,37 @@ bash "$ROOT/scripts/install.sh" --root "$STAGE" --seamless testuser >/dev/null
 [ -f "$STAGE/usr/share/lerp-greeter/qml/LerpGreeterBackend/GreeterBackend.qml" ] || fail "missing staged GreeterBackend.qml"
 [ -f "$STAGE/usr/share/lerp-greeter/qml/LerpGreeterBackend/discover.sh" ] || fail "missing staged discover.sh"
 [ -f "$STAGE/usr/share/lerp-greeter/ui/shell.qml" ] || fail "missing staged ui/shell.qml"
-[ -f "$STAGE/usr/share/lerp-greeter/LerpSurfaceKit/qmldir" ] || fail "missing staged LerpSurfaceKit/qmldir"
+[ -f "$STAGE/usr/share/lerp-greeter/qml/LerpSurfaceKit/qmldir" ] || fail "missing staged qml/LerpSurfaceKit/qmldir"
 [ -f "$STAGE/usr/share/lerp-greeter/hyprland.lua" ] || fail "missing staged hyprland.lua"
 [ -x "$STAGE/usr/local/bin/lerp-greeter-session" ] || fail "missing staged lerp-greeter-session"
 [ -x "$STAGE/usr/local/bin/lerp-greeter-run" ] || fail "missing staged lerp-greeter-run"
 [ -x "$STAGE/usr/local/bin/lerp-greeter-sync" ] || fail "missing staged lerp-greeter-sync"
 grep -q '\[initial_session\]' "$STAGE/etc/greetd/config.toml" || fail "missing [initial_session]"
 grep -q 'user = "testuser"' "$STAGE/etc/greetd/config.toml" || fail "missing seamless user"
+grep -Eq '^-auth[[:space:]]+optional[[:space:]]+pam_gnome_keyring\.so$' "$STAGE/etc/pam.d/greetd" || fail "missing pam_gnome_keyring auth line"
+grep -Eq '^-session[[:space:]]+optional[[:space:]]+pam_gnome_keyring\.so[[:space:]]+auto_start$' "$STAGE/etc/pam.d/greetd" || fail "missing pam_gnome_keyring session line"
+
+# Re-running install must not duplicate pam_gnome_keyring lines.
+bash "$ROOT/scripts/install.sh" --root "$STAGE" --seamless testuser >/dev/null
+[ "$(grep -c 'pam_gnome_keyring\.so' "$STAGE/etc/pam.d/greetd")" -eq 2 ] || fail "pam_gnome_keyring lines duplicated on reinstall"
+
+# Debian/Ubuntu @include PAM layout works too.
+STAGE_DEB="$TMP/stage-deb"
+mkdir -p "$STAGE_DEB/etc/pam.d"
+cat >"$STAGE_DEB/etc/pam.d/greetd" <<'EOF'
+#%PAM-1.0
+@include common-auth
+@include common-account
+@include common-session
+EOF
+bash "$ROOT/scripts/install.sh" --root "$STAGE_DEB" >/dev/null
+grep -Eq '^-auth[[:space:]]+optional[[:space:]]+pam_gnome_keyring\.so$' "$STAGE_DEB/etc/pam.d/greetd" || fail "missing pam_gnome_keyring auth on debian PAM"
+grep -Eq '^-session[[:space:]]+optional[[:space:]]+pam_gnome_keyring\.so[[:space:]]+auto_start$' "$STAGE_DEB/etc/pam.d/greetd" || fail "missing pam_gnome_keyring session on debian PAM"
 
 bash "$ROOT/scripts/install.sh" --uninstall --root "$STAGE" >/dev/null
 [ ! -e "$STAGE/usr/share/lerp-greeter" ] || fail "uninstall left /usr/share/lerp-greeter"
 [ ! -e "$STAGE/usr/local/bin/lerp-greeter-session" ] || fail "uninstall left lerp-greeter-session"
 grep -q '# original' "$STAGE/etc/greetd/config.toml" || fail "uninstall did not restore greetd config backup"
+! grep -q 'pam_gnome_keyring\.so' "$STAGE/etc/pam.d/greetd" || fail "uninstall did not restore greetd PAM backup"
 
 echo "install-test: ok"

@@ -89,20 +89,82 @@ TARGET_STATE="${ROOT_PREFIX}/var/lib/lerp-greeter"
 TARGET_CACHE="${ROOT_PREFIX}/var/cache/lerp-greeter"
 TARGET_GREETD_DIR="${ROOT_PREFIX}/etc/greetd"
 TARGET_GREETD_CFG="${TARGET_GREETD_DIR}/config.toml"
+TARGET_PAM_DIR="${ROOT_PREFIX}/etc/pam.d"
+TARGET_PAM_GREETD="${TARGET_PAM_DIR}/greetd"
 TARGET_SESSIONS="${ROOT_PREFIX}/usr/share/wayland-sessions"
+
+restore_backup() {
+    local target=$1 label=$2 latest="" bak
+    for bak in "$target".lerp-backup.*; do
+        [[ -f "$bak" ]] && latest="$bak"
+    done
+    if [[ -n "$latest" ]]; then
+        echo "Restoring $label from $latest"
+        run_priv cp -a "$latest" "$target"
+    fi
+}
+
+backup_file() {
+    local target=$1
+    [[ -f "$target" ]] || return 0
+    local stamp
+    stamp=$(date +%Y%m%d-%H%M%S)
+    run_priv cp -a "$target" "$target.lerp-backup.$stamp"
+}
+
+wire_greetd_pam() {
+    local src="" cand need_auth=1 need_session=1
+    for cand in "$TARGET_PAM_GREETD" "${ROOT_PREFIX}/usr/lib/pam.d/greetd" "${ROOT_PREFIX}/lib/pam.d/greetd"; do
+        if [[ -r "$cand" ]]; then
+            src="$cand"
+            break
+        fi
+    done
+    [[ -n "$src" ]] || return 0
+
+    grep -Eq '^[[:space:]]*-?auth[[:space:]].*pam_gnome_keyring\.so' "$src" && need_auth=0
+    grep -Eq '^[[:space:]]*-?session[[:space:]].*pam_gnome_keyring\.so' "$src" && need_session=0
+    ((need_auth || need_session)) || return 0
+
+    tmp_pam=$(mktemp "${TMPDIR:-/tmp}/lerp-greetd-pam.XXXXXX")
+    awk -v need_auth="$need_auth" -v need_session="$need_session" '
+        {
+            lines[NR] = $0
+            if ($0 ~ /^[[:space:]]*(-?auth[[:space:]]|@include[[:space:]]+common-auth([[:space:]]|$))/)
+                last_auth = NR
+            if ($0 ~ /^[[:space:]]*(-?session[[:space:]]|@include[[:space:]]+common-session([[:space:]]|$))/)
+                last_session = NR
+        }
+        END {
+            for (i = 1; i <= NR; i++) {
+                print lines[i]
+                if (need_auth && i == last_auth) {
+                    print "-auth      optional     pam_gnome_keyring.so"
+                    need_auth = 0
+                }
+                if (need_session && i == last_session) {
+                    print "-session   optional     pam_gnome_keyring.so auto_start"
+                    need_session = 0
+                }
+            }
+            if (need_auth)
+                print "-auth      optional     pam_gnome_keyring.so"
+            if (need_session)
+                print "-session   optional     pam_gnome_keyring.so auto_start"
+        }
+    ' "$src" >"$tmp_pam"
+
+    run_priv install -d -m 0755 "$TARGET_PAM_DIR"
+    backup_file "$TARGET_PAM_GREETD"
+    run_priv install -m 0644 "$tmp_pam" "$TARGET_PAM_GREETD"
+}
 
 if ((UNINSTALL)); then
     echo "Removing greeter from ${ROOT_PREFIX:-/}..."
     run_priv rm -rf "$TARGET_SHARE"
     run_priv rm -f "$TARGET_BIN/lerp-greeter-session" "$TARGET_BIN/lerp-greeter-run" "$TARGET_BIN/lerp-greeter-sync"
-    latest_bak=""
-    for bak in "$TARGET_GREETD_CFG".lerp-backup.*; do
-        [[ -f "$bak" ]] && latest_bak="$bak"
-    done
-    if [[ -n "$latest_bak" ]]; then
-        echo "Restoring greetd config from $latest_bak"
-        run_priv cp -a "$latest_bak" "$TARGET_GREETD_CFG"
-    fi
+    restore_backup "$TARGET_GREETD_CFG" "greetd config"
+    restore_backup "$TARGET_PAM_GREETD" "greetd PAM config"
     echo "Greeter removed. State and cache under $TARGET_STATE and $TARGET_CACHE were preserved."
     exit 0
 fi
@@ -158,8 +220,8 @@ run_priv cp -a "$BACKEND_QML_SRC/." "$TARGET_SHARE/qml/"
 run_priv cp -a "$THEME_DIR/." "$TARGET_SHARE/ui/"
 SURFACE_KIT_DIR="$(dirname -- "$THEME_DIR")/LerpSurfaceKit"
 if [[ -d "$SURFACE_KIT_DIR" ]]; then
-    run_priv install -d -m 0755 "$TARGET_SHARE/LerpSurfaceKit"
-    run_priv cp -a "$SURFACE_KIT_DIR/." "$TARGET_SHARE/LerpSurfaceKit/"
+    run_priv install -d -m 0755 "$TARGET_SHARE/qml/LerpSurfaceKit"
+    run_priv cp -a "$SURFACE_KIT_DIR/." "$TARGET_SHARE/qml/LerpSurfaceKit/"
 fi
 run_priv install -m 0644 "$HYPR_SRC" "$TARGET_SHARE/hyprland.lua"
 run_priv install -m 0755 "$SESSION_BIN_SRC" "$TARGET_BIN/lerp-greeter-session"
@@ -178,7 +240,8 @@ if [[ -z "$ROOT_PREFIX" ]] && id -u "$GREETER_USER" >/dev/null 2>&1; then
 fi
 
 tmp_cfg=$(mktemp "${TMPDIR:-/tmp}/lerp-greetd.XXXXXX")
-trap 'rm -f "$tmp_cfg"' EXIT HUP INT TERM
+tmp_pam=""
+trap 'rm -f "$tmp_cfg" "$tmp_pam"' EXIT HUP INT TERM
 
 {
     cat <<'EOF'
@@ -209,11 +272,11 @@ EOF
 } >"$tmp_cfg"
 
 run_priv install -d -m 0755 "$TARGET_GREETD_DIR"
-if [[ -f "$TARGET_GREETD_CFG" ]]; then
-    stamp=$(date +%Y%m%d-%H%M%S)
-    run_priv cp -a "$TARGET_GREETD_CFG" "$TARGET_GREETD_CFG.lerp-backup.$stamp"
+if [[ -f "$TARGET_GREETD_CFG" ]] && ! grep -q '^# Managed by Lerp greeter' "$TARGET_GREETD_CFG"; then
+    backup_file "$TARGET_GREETD_CFG"
 fi
 run_priv install -m 0644 "$tmp_cfg" "$TARGET_GREETD_CFG"
+wire_greetd_pam
 
 if ((!NO_ENABLE)) && [[ -z "$ROOT_PREFIX" ]] && command -v systemctl >/dev/null 2>&1; then
     conflicts=()
