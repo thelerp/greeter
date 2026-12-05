@@ -3,7 +3,28 @@
 local etc_dir = os.getenv("LERP_GREETER_ETC") or "/etc/lerp-greeter"
 local runner = os.getenv("LERP_GREETER_RUN") or "/usr/local/bin/lerp-greeter-run"
 
-hl.monitor({ output = "", mode = "preferred", position = "auto", scale = "auto" })
+local function read_file(path)
+    local f = io.open(path, "r")
+    if not f then return nil end
+    local text = f:read("*a")
+    f:close()
+    return text
+end
+
+local function is_vm()
+    local env = os.getenv("LERP_VM")
+    if env == "1" then return true end
+    if env == "0" then return false end
+    local dmi = ((read_file("/sys/class/dmi/id/product_name") or "")
+        .. " " .. (read_file("/sys/class/dmi/id/sys_vendor") or "")):lower()
+    for _, m in ipairs({ "qemu", "kvm", "bochs", "vmware", "virtualbox", "vbox", "parallels", "xen", "hyper-v", "virtual machine", "bhyve", "utm" }) do
+        if dmi:find(m, 1, true) then return true end
+    end
+    local cpu = (read_file("/proc/cpuinfo") or ""):lower()
+    return cpu:find("flags%s*:[^\n]*%f[%w]hypervisor%f[%W]") ~= nil
+end
+
+hl.monitor({ output = "", mode = "preferred", position = "auto", scale = is_vm() and 1 or "auto" })
 
 hl.config({
     general = {
@@ -48,14 +69,6 @@ hl.config({
 })
 
 -- Auto-detect system XKB layout from X11 keyboard config or vconsole.conf before user overrides.
-local function read_file(path)
-    local f = io.open(path, "r")
-    if not f then return nil end
-    local text = f:read("*a")
-    f:close()
-    return text
-end
-
 local kb_layout, kb_variant
 local x11_kb = read_file("/etc/X11/xorg.conf.d/00-keyboard.conf")
 if x11_kb then
