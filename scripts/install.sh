@@ -212,6 +212,9 @@ if ((!NO_ENABLE)) && [[ -z "$ROOT_PREFIX" ]] && command -v systemctl >/dev/null 
         echo "  sudo systemctl disable ${conflicts[*]} && sudo systemctl enable greetd.service" >&2
     else
         run_priv systemctl enable greetd.service
+        if [[ "$(systemctl get-default 2>/dev/null || true)" == "multi-user.target" ]]; then
+            run_priv systemctl set-default graphical.target
+        fi
     fi
 fi
 
