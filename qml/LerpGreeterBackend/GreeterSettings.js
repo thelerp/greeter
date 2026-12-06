@@ -32,7 +32,7 @@ function parseConfig(text) {
     return {
         defaultWallpaper: typeof raw.defaultWallpaper === "string" ? raw.defaultWallpaper : "",
         defaultWallpaperVideo: typeof raw.defaultWallpaperVideo === "string" ? raw.defaultWallpaperVideo : "",
-        variant: raw.variant === "lerp" ? "lerp" : "classic",
+        variant: raw.variant === "lerp" ? "lerp" : "mac",
         darkMode: raw.darkMode !== false,
         use24h: raw.use24h !== false,
         uiLanguage: typeof raw.uiLanguage === "string" && raw.uiLanguage !== "auto" ? raw.uiLanguage : "",

@@ -389,7 +389,7 @@ Scope {
                 wallpaper: "",
                 wallpaperVideo: "",
                 darkMode: true,
-                variant: "classic",
+                variant: "mac",
                 use24h: true,
                 uiLanguage: "",
                 clockCfg: {}
@@ -423,7 +423,7 @@ Scope {
             {
                 id: "hyprland",
                 name: "Hyprland",
-                comment: "Stock Hyprland fallback",
+                comment: "Hyprland session",
                 command: ["Hyprland"],
                 sessionType: "wayland",
                 environment: ["XDG_SESSION_TYPE=wayland", "XDG_SESSION_CLASS=user", "XDG_CURRENT_DESKTOP=Hyprland", "DESKTOP_SESSION=hyprland"]

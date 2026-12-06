@@ -50,7 +50,7 @@ function parsePasswd(text, options) {
             wallpaper: "",
             wallpaperVideo: "",
             darkMode: true,
-            variant: "classic",
+            variant: "mac",
             use24h: true,
             uiLanguage: "",
             clockCfg: {}
@@ -80,7 +80,7 @@ function mergeProfile(user, profile) {
         wallpaper: "",
         wallpaperVideo: "",
         darkMode: true,
-        variant: "classic",
+        variant: "mac",
         use24h: true,
         uiLanguage: "",
         clockCfg: {}
@@ -98,7 +98,7 @@ function mergeProfile(user, profile) {
     if (isSafePath(profile.wallpaper)) out.wallpaper = profile.wallpaper;
     if (isSafePath(profile.wallpaperVideo)) out.wallpaperVideo = profile.wallpaperVideo;
     if (typeof profile.darkMode === "boolean") out.darkMode = profile.darkMode;
-    if (profile.variant === "lerp" || profile.variant === "classic") out.variant = profile.variant;
+    if (profile.variant === "lerp" || profile.variant === "mac") out.variant = profile.variant;
     if (typeof profile.use24h === "boolean") out.use24h = profile.use24h;
     if (typeof profile.uiLanguage === "string")
         out.uiLanguage = profile.uiLanguage === "auto" ? "" : profile.uiLanguage;
