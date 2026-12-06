@@ -127,32 +127,37 @@ wire_greetd_pam() {
     ((need_auth || need_session)) || return 0
 
     tmp_pam=$(mktemp "${TMPDIR:-/tmp}/lerp-greetd-pam.XXXXXX")
-    awk -v need_auth="$need_auth" -v need_session="$need_session" '
-        {
-            lines[NR] = $0
-            if ($0 ~ /^[[:space:]]*(-?auth[[:space:]]|@include[[:space:]]+common-auth([[:space:]]|$))/)
-                last_auth = NR
-            if ($0 ~ /^[[:space:]]*(-?session[[:space:]]|@include[[:space:]]+common-session([[:space:]]|$))/)
-                last_session = NR
-        }
-        END {
-            for (i = 1; i <= NR; i++) {
-                print lines[i]
-                if (need_auth && i == last_auth) {
-                    print "-auth      optional     pam_gnome_keyring.so"
-                    need_auth = 0
-                }
-                if (need_session && i == last_session) {
-                    print "-session   optional     pam_gnome_keyring.so auto_start"
-                    need_session = 0
-                }
-            }
-            if (need_auth)
-                print "-auth      optional     pam_gnome_keyring.so"
-            if (need_session)
-                print "-session   optional     pam_gnome_keyring.so auto_start"
-        }
-    ' "$src" >"$tmp_pam"
+    local -a pam_lines=()
+    local line last_auth=-1 last_session=-1 i
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        pam_lines+=("$line")
+        if [[ "$line" =~ ^[[:space:]]*(-?auth[[:space:]]|@include[[:space:]]+common-auth([[:space:]]|$)) ]]; then
+            last_auth=$((${#pam_lines[@]} - 1))
+        fi
+        if [[ "$line" =~ ^[[:space:]]*(-?session[[:space:]]|@include[[:space:]]+common-session([[:space:]]|$)) ]]; then
+            last_session=$((${#pam_lines[@]} - 1))
+        fi
+    done <"$src"
+
+    {
+        for ((i = 0; i < ${#pam_lines[@]}; i++)); do
+            printf '%s\n' "${pam_lines[$i]}"
+            if ((need_auth && i == last_auth)); then
+                printf '%s\n' "-auth      optional     pam_gnome_keyring.so"
+                need_auth=0
+            fi
+            if ((need_session && i == last_session)); then
+                printf '%s\n' "-session   optional     pam_gnome_keyring.so auto_start"
+                need_session=0
+            fi
+        done
+        if ((need_auth)); then
+            printf '%s\n' "-auth      optional     pam_gnome_keyring.so"
+        fi
+        if ((need_session)); then
+            printf '%s\n' "-session   optional     pam_gnome_keyring.so auto_start"
+        fi
+    } >"$tmp_pam"
 
     run_priv install -d -m 0755 "$TARGET_PAM_DIR"
     backup_file "$TARGET_PAM_GREETD"
