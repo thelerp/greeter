@@ -16,7 +16,7 @@ state_dir=${LERP_GREETER_STATE:-/var/lib/lerp-greeter}
 export PATH="/opt/lerp/current/bin:$PATH"
 qs_bin=${LERP_GREETER_QS:-}
 if [ -z "$qs_bin" ]; then
-    for cand in /opt/lerp/current/bin/qs /usr/bin/qs; do
+    for cand in /opt/lerp/current/bin/qs /usr/local/bin/qs /usr/bin/qs; do
         if [ -x "$cand" ]; then
             qs_bin=$cand
             break

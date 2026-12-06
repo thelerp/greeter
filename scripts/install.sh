@@ -189,7 +189,7 @@ for req in "$BACKEND_QML_SRC/LerpGreeterBackend/qmldir" "$BACKEND_QML_SRC/LerpGr
 done
 
 if [[ -z "$ROOT_PREFIX" ]]; then
-    PATH="/opt/lerp/current/bin:/usr/local/sbin:/usr/sbin:/sbin:$PATH"
+    PATH="/opt/lerp/current/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:$PATH"
     missing=()
     for cmd in greetd qs Hyprland jq; do
         command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
@@ -228,7 +228,7 @@ run_priv install -m 0755 "$SESSION_BIN_SRC" "$TARGET_BIN/lerp-greeter-session"
 run_priv install -m 0755 "$RUN_BIN_SRC" "$TARGET_BIN/lerp-greeter-run"
 run_priv install -m 0755 "$SYNC_BIN_SRC" "$TARGET_BIN/lerp-greeter-sync"
 
-if [[ -r "$DESKTOP_SRC" && ! -f "$TARGET_SESSIONS/lerp-session.desktop" ]]; then
+if [[ -r "$DESKTOP_SRC" && ! -f "$TARGET_SESSIONS/lerp.desktop" && ! -f "$TARGET_SESSIONS/hyprlerp.desktop" && ! -f "$TARGET_SESSIONS/lerp-session.desktop" ]]; then
     run_priv install -m 0644 "$DESKTOP_SRC" "$TARGET_SESSIONS/lerp-session.desktop"
 fi
 
@@ -247,7 +247,7 @@ trap 'rm -f "$tmp_cfg" "$tmp_pam"' EXIT HUP INT TERM
     cat <<'EOF'
 # Managed by Lerp greeter (scripts/install.sh).
 [terminal]
-vt = 1
+vt = next
 
 EOF
     if [[ -n "$SEAMLESS_USER" ]]; then

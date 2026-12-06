@@ -145,8 +145,8 @@ function parseDesktopEntry(content, filePath, sessionType) {
 
 function priorityRank(id) {
     var k = String(id || "").toLowerCase();
-    if (k === "hyprlerp") return 0;
-    if (k === "lerp-session" || k === "lerp") return 1;
+    if (k === "lerp" || k === "hyprlerp") return 0;
+    if (k === "lerp-session") return 1;
     if (k === "hyprland" || k === "hyprland-uwsm") return 2;
     return 10;
 }

@@ -397,12 +397,12 @@ Scope {
         ];
         sessions = [
             {
-                id: "hyprlerp",
+                id: "lerp",
                 name: "Lerp",
-                comment: "Lerp desktop session (hyprlerp)",
+                comment: "Lerp desktop session",
                 command: ["hyprlerp-session"],
                 sessionType: "wayland",
-                environment: ["XDG_SESSION_TYPE=wayland", "XDG_SESSION_CLASS=user", "XDG_CURRENT_DESKTOP=Hyprland", "DESKTOP_SESSION=hyprlerp"]
+                environment: ["XDG_SESSION_TYPE=wayland", "XDG_SESSION_CLASS=user", "XDG_CURRENT_DESKTOP=Hyprland", "DESKTOP_SESSION=lerp"]
             },
             {
                 id: "gnome",

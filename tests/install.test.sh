@@ -120,10 +120,18 @@ bash "$ROOT/scripts/install.sh" --root "$STAGE" --seamless testuser >/dev/null
 [ -x "$STAGE/usr/local/bin/lerp-greeter-session" ] || fail "missing staged lerp-greeter-session"
 [ -x "$STAGE/usr/local/bin/lerp-greeter-run" ] || fail "missing staged lerp-greeter-run"
 [ -x "$STAGE/usr/local/bin/lerp-greeter-sync" ] || fail "missing staged lerp-greeter-sync"
+grep -q '^vt = next$' "$STAGE/etc/greetd/config.toml" || fail "missing vt = next in greetd config"
 grep -q '\[initial_session\]' "$STAGE/etc/greetd/config.toml" || fail "missing [initial_session]"
 grep -q 'user = "testuser"' "$STAGE/etc/greetd/config.toml" || fail "missing seamless user"
 grep -Eq '^-auth[[:space:]]+optional[[:space:]]+pam_gnome_keyring\.so$' "$STAGE/etc/pam.d/greetd" || fail "missing pam_gnome_keyring auth line"
 grep -Eq '^-session[[:space:]]+optional[[:space:]]+pam_gnome_keyring\.so[[:space:]]+auto_start$' "$STAGE/etc/pam.d/greetd" || fail "missing pam_gnome_keyring session line"
+
+# Pre-existing lerp.desktop must prevent installing a duplicate lerp-session.desktop.
+STAGE_DUP="$TMP/stage-dup"
+mkdir -p "$STAGE_DUP/usr/share/wayland-sessions"
+printf '[Desktop Entry]\nName=Lerp\nExec=/usr/local/bin/hyprlerp-session\n' >"$STAGE_DUP/usr/share/wayland-sessions/lerp.desktop"
+bash "$ROOT/scripts/install.sh" --root "$STAGE_DUP" >/dev/null
+[ ! -e "$STAGE_DUP/usr/share/wayland-sessions/lerp-session.desktop" ] || fail "install created duplicate lerp-session.desktop alongside lerp.desktop"
 
 # Re-running install must not duplicate pam_gnome_keyring lines.
 bash "$ROOT/scripts/install.sh" --root "$STAGE" --seamless testuser >/dev/null
