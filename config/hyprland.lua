@@ -61,6 +61,7 @@ hl.config({
         force_default_wallpaper = 0,
         focus_on_activate = true,
         disable_watchdog_warning = true,
+        disable_hyprland_guiutils_check = true,
     },
     -- VFR is enabled by default; Hyprland 0.57 moved it from misc.vfr to debug.vfr.
     debug = {

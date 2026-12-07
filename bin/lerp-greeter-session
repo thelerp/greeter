@@ -33,11 +33,11 @@ unset LERP_GREETER_DEBUG LERP_GREETER_PREVIEW LERP_GREETER_MOCK_FAIL LERP_GREETE
 pick_compositor() {
     for cand in /opt/lerp/current/bin/Hyprland /usr/local/lib/hyprlerp/bin/Hyprland /opt/hyprlerp/bin/Hyprland /usr/bin/Hyprland; do
         if [ -x "$cand" ]; then
-            if command -v ldd >/dev/null 2>&1 && env -u LD_LIBRARY_PATH ldd "$cand" 2>/dev/null | grep -q 'not found'; then
-                continue
+            # --version checks exec + shared libs without triggering SELinux xdm_t denials on ldd.
+            if env -u LD_LIBRARY_PATH "$cand" --version >/dev/null 2>&1; then
+                printf '%s\n' "$cand"
+                return 0
             fi
-            printf '%s\n' "$cand"
-            return 0
         fi
     done
     command -v Hyprland 2>/dev/null || return 1
