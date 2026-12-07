@@ -1,6 +1,6 @@
 # greeter
 
-Wayland `greetd` greeter backend for [Lerp](https://github.com/thelerp). Pairs with a visual frontend like [`mac/config/quickshell/LerpGreeter`](https://github.com/thelerp/mac), or falls back to a minimal built-in UI.
+Wayland [`greetlerp`](https://github.com/thelerp/greetlerp) / `greetd` greeter backend for [Lerp](https://github.com/thelerp). Pairs with a visual frontend like [`mac/config/quickshell/LerpGreeter`](https://github.com/thelerp/mac), or falls back to a minimal built-in UI.
 
 | Path | Contents |
 | --- | --- |

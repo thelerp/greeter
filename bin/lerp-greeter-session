@@ -23,6 +23,10 @@ mkdir -p "$XDG_CACHE_HOME" 2>/dev/null || true
 export QT_QPA_PLATFORM="wayland"
 export QT_WAYLAND_DISABLE_WINDOWDECORATION="1"
 export XCURSOR_SIZE="${XCURSOR_SIZE:-24}"
+# Prevent the pre-auth greeter compositor from starting user systemd targets or desktop portals.
+export HYPRLAND_NO_SD_TARGET=1
+export HYPRLAND_NO_SD_VARS=1
+export HYPRLAND_NO_SD_NOTIFY=1
 # Never inherit debug/preview flags in a real greetd session.
 unset LERP_GREETER_DEBUG LERP_GREETER_PREVIEW LERP_GREETER_MOCK_FAIL LERP_GREETER_MOCK_2FA LERP_GREETER_CLOCK
 

@@ -253,6 +253,7 @@ trap 'rm -f "$tmp_cfg" "$tmp_pam"' EXIT HUP INT TERM
 # Managed by Lerp greeter (scripts/install.sh).
 [terminal]
 vt = next
+seamless = true
 
 EOF
     if [[ -n "$SEAMLESS_USER" ]]; then

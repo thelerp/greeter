@@ -50,6 +50,7 @@ Scope {
     property bool capsLock: false
     property bool engaged: false
     property bool leaving: false
+    readonly property bool seamlessHandover: Quickshell.env("GREETD_SEAMLESS_HANDOVER") === "1"
 
     property var darkModeOverride: null
     property bool highContrast: false
@@ -186,12 +187,38 @@ Scope {
         launchTimer.restart();
     }
 
+    function isGraphicalEnv(envList) {
+        var sessionType = "";
+        for (var i = 0; i < envList.length; i++) {
+            var entry = String(envList[i] || "");
+            if (entry.indexOf("XDG_SESSION_TYPE=") === 0)
+                sessionType = entry.slice("XDG_SESSION_TYPE=".length);
+        }
+        return sessionType === "wayland" || sessionType === "x11";
+    }
+
     function executeLaunch() {
         var sess = activeSession;
         var cmd = SessionDiscovery.resolveLaunchCommand(sess, hasStartx ? "startx" : "");
-        var env = sess && sess.environment ? sess.environment : ["XDG_SESSION_TYPE=wayland", "XDG_SESSION_CLASS=user"];
+        var baseEnv = sess && sess.environment ? sess.environment : ["XDG_SESSION_TYPE=wayland", "XDG_SESSION_CLASS=user"];
+        var env = [];
+        for (var i = 0; i < baseEnv.length; i++) {
+            var entry = String(baseEnv[i] || "");
+            if (entry.indexOf("GREETD_SEAMLESS_HANDOVER=") === 0 || entry.indexOf("GREETD_SEAMLESS_WALLPAPER=") === 0)
+                continue;
+            env.push(entry);
+        }
+        var useSeamless = seamlessHandover && isGraphicalEnv(env);
+        if (useSeamless) {
+            env.push("GREETD_SEAMLESS_HANDOVER=1");
+            var wallPath = typeof wallpaper === "string" ? wallpaper : "";
+            if (wallPath.indexOf("file://") === 0)
+                wallPath = wallPath.slice("file://".length);
+            if (wallPath.length > 0 && wallPath[0] === "/" && !/[\x00-\x1f\x7f]/.test(wallPath))
+                env.push("GREETD_SEAMLESS_WALLPAPER=" + wallPath);
+        }
         if (liveGreetd) {
-            Greetd.launch(cmd, env, true);
+            Greetd.launch(cmd, env, !useSeamless);
         } else {
             console.log("[greeter:preview] launch", JSON.stringify({ user: activeUsername, cmd: cmd, env: env }));
             Qt.quit();
@@ -565,7 +592,7 @@ Scope {
 
     Timer {
         id: launchTimer
-        interval: backend.reduceMotion ? 30 : 280
+        interval: backend.reduceMotion ? 30 : (backend.seamlessHandover ? 250 : 280)
         running: false
         onTriggered: backend.executeLaunch()
     }

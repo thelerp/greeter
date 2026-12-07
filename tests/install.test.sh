@@ -23,8 +23,11 @@ trap 'rm -rf "$TMP"' EXIT HUP INT TERM
 
 HOME="$TMP/userdir"
 XDG_CONFIG_HOME="$TMP/userdir/.config"
-export HOME XDG_CONFIG_HOME
-mkdir -p "$XDG_CONFIG_HOME/lerp" "$XDG_CONFIG_HOME/hypr/conf.d" "$TMP/cache" "$TMP/etc"
+XDG_DATA_HOME="$TMP/userdir/.local/share"
+export HOME XDG_CONFIG_HOME XDG_DATA_HOME
+mkdir -p "$XDG_CONFIG_HOME/lerp" "$XDG_CONFIG_HOME/hypr/conf.d" "$XDG_DATA_HOME/lerp/hyprlerp/bin" "$TMP/cache" "$TMP/etc"
+printf '#!/bin/sh\nexit 0\n' >"$XDG_DATA_HOME/lerp/hyprlerp/bin/Hyprland"
+chmod 755 "$XDG_DATA_HOME/lerp/hyprlerp/bin/Hyprland"
 
 printf 'fake-png' >"$TMP/userdir/wall.png"
 printf 'fake-avatar' >"$TMP/userdir/.face"
@@ -44,11 +47,12 @@ printf 'hl.monitor({ output = "DP-1", mode = "preferred", position = "0x0", scal
 printf 'hl.config({ input = { kb_layout = "us,ara" } })\n' >"$XDG_CONFIG_HOME/hypr/conf.d/60-input.lua"
 
 LERP_GREETER_USER=testuser "$ROOT/bin/lerp-greeter-sync" --dry-run --system \
-    --cache-dir "$TMP/cache" --etc-dir "$TMP/etc" >/dev/null
+    --cache-dir "$TMP/cache" --etc-dir "$TMP/etc" --compositor-dest "$TMP/compositor/bin/Hyprland" >/dev/null
 [ ! -e "$TMP/cache/users/testuser/profile.json" ] || fail "dry-run wrote profile.json"
+[ ! -e "$TMP/compositor/bin/Hyprland" ] || fail "dry-run wrote compositor binary"
 
 LERP_GREETER_USER=testuser "$ROOT/bin/lerp-greeter-sync" --system \
-    --cache-dir "$TMP/cache" --etc-dir "$TMP/etc" >/dev/null
+    --cache-dir "$TMP/cache" --etc-dir "$TMP/etc" --compositor-dest "$TMP/compositor/bin/Hyprland" >/dev/null
 
 PROFILE="$TMP/cache/users/testuser/profile.json"
 [ -f "$PROFILE" ] || fail "sync did not write profile.json"
@@ -56,6 +60,7 @@ PROFILE="$TMP/cache/users/testuser/profile.json"
 [ -f "$TMP/cache/users/testuser/avatar" ] || fail "sync did not copy avatar"
 [ -f "$TMP/etc/monitors.lua" ] || fail "sync --system did not copy monitors.lua"
 [ -f "$TMP/etc/input.lua" ] || fail "sync --system did not copy input.lua"
+[ -x "$TMP/compositor/bin/Hyprland" ] || fail "sync --system did not mirror hyprlerp binary"
 jq -e '.variant == "lerp" and .darkMode == false and .use24h == false and .clockCfg.size == 140' "$PROFILE" >/dev/null \
     || fail "profile.json contents unexpected"
 
@@ -69,7 +74,7 @@ done
 if command -v luac >/dev/null 2>&1; then
     printf 'this is not valid lua ((( \n' >"$XDG_CONFIG_HOME/hypr/conf.d/00-monitors.lua"
     if LERP_GREETER_USER=testuser "$ROOT/bin/lerp-greeter-sync" --system \
-        --cache-dir "$TMP/cache" --etc-dir "$TMP/etc" >/dev/null 2>&1; then
+        --cache-dir "$TMP/cache" --etc-dir "$TMP/etc" --compositor-dest "$TMP/compositor/bin/Hyprland" >/dev/null 2>&1; then
         fail "sync --system deployed invalid Lua file"
     fi
 fi
