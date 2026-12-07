@@ -48,6 +48,8 @@ Scope {
     property int wifiLevel: -1
     property bool ethernet: false
     property bool capsLock: false
+    property var nativeCaps: null
+    property bool stateWritePending: false
     property bool engaged: false
     property bool leaving: false
     readonly property bool seamlessHandover: Quickshell.env("GREETD_SEAMLESS_HANDOVER") === "1"
@@ -244,6 +246,11 @@ Scope {
         next.darkModeOverride = darkModeOverride;
         next.kbLayoutCode = kbLayoutCode;
         persisted = next;
+        if (stateWriter.running) {
+            stateWritePending = true;
+            return;
+        }
+        stateWritePending = false;
         stateWriter.command = [
             "sh", "-c",
             'dir=$1; tmp="$dir/state.json.tmp.$$"; [ -d "$dir" ] && printf "%s" "$2" >"$tmp" && mv -f "$tmp" "$dir/state.json"',
@@ -358,8 +365,29 @@ Scope {
         }
     }
 
+    function initNativeCaps() {
+        try {
+            var bridge = Qt.createQmlObject(
+                'import QtQml; import LerpSystem; QtObject { readonly property bool available: CapsLock.available; readonly property bool active: CapsLock.active }',
+                backend,
+                "capsLockBridge"
+            );
+            if (bridge && bridge.available) {
+                nativeCaps = bridge;
+                capsLock = bridge.active;
+                return;
+            }
+            if (bridge) bridge.destroy();
+        } catch (e) {}
+        nativeCaps = null;
+    }
+
     function checkCaps() {
         if (preview) return;
+        if (nativeCaps) {
+            capsLock = nativeCaps.active;
+            return;
+        }
         if (!capsProc.running) capsProc.running = true;
     }
 
@@ -473,7 +501,7 @@ Scope {
         if (screenReader) applyScreenReader(true);
 
         hostname = (doc.hostname || "").trim();
-        capsLock = doc.caps === "1";
+        capsLock = nativeCaps ? nativeCaps.active : (doc.caps === "1");
         wifiLevel = GreeterSettings.wifiLevel(doc.wifi || "-1");
         ethernet = doc.eth === "1";
 
@@ -557,6 +585,15 @@ Scope {
     }
 
     Connections {
+        target: backend.nativeCaps
+        enabled: backend.nativeCaps !== null
+
+        function onActiveChanged() {
+            backend.capsLock = backend.nativeCaps.active;
+        }
+    }
+
+    Connections {
         target: Hyprland
         enabled: !backend.preview
 
@@ -631,7 +668,7 @@ Scope {
             '  c=$(hyprctl devices -j 2>/dev/null | jq -r \'if ([.keyboards[]? | select(.main==true) | .capsLock][0] // false) then "1" else "0" end\' 2>/dev/null || true); ' +
             '  if [ "$c" = "1" ] || [ "$c" = "0" ]; then printf "%s\\n" "$c"; exit 0; fi; ' +
             'fi; ' +
-            'grep -q "^1$" /sys/class/leds/*capslock/brightness 2>/dev/null && echo 1 || echo 0'
+            'for f in /sys/class/leds/*capslock/brightness; do [ -r "$f" ] && IFS= read -r v <"$f" 2>/dev/null && [ "$v" = "1" ] && { echo 1; exit 0; }; done; echo 0'
         ]
         stdout: StdioCollector {
             onStreamFinished: backend.capsLock = text.trim() === "1"
@@ -646,15 +683,23 @@ Scope {
     Process { id: kbApplyProc }
     Process { id: zoomProc }
     Process { id: orcaProc }
-    Process { id: stateWriter }
+    Process {
+        id: stateWriter
+        onExited: {
+            if (backend.stateWritePending) {
+                backend.stateWritePending = false;
+                backend.persistState();
+            }
+        }
+    }
     Process { id: powerProc }
 
     Component.onCompleted: {
         if (backend.preview) {
             backend.loadPreviewFixtures();
         } else {
+            backend.initNativeCaps();
             discoveryProc.running = true;
-            backend.checkCaps();
         }
     }
 }

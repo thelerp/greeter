@@ -20,25 +20,64 @@ kb=""
 kblayouts=""
 kbvariants=""
 caps="0"
-if command -v hyprctl >/dev/null 2>&1; then
+if command -v hyprctl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
     devs=$(hyprctl devices -j 2>/dev/null || true)
     if [ -n "$devs" ]; then
-        kb=$(printf '%s' "$devs" | jq -r '[.keyboards[]? | select(.main==true) | .active_keymap][0] // [.keyboards[]?.active_keymap][0] // ""' 2>/dev/null || true)
-        kblayouts=$(printf '%s' "$devs" | jq -r '[.keyboards[]? | select(.main==true) | .layout][0] // [.keyboards[]?.layout][0] // ""' 2>/dev/null || true)
-        kbvariants=$(printf '%s' "$devs" | jq -r '[.keyboards[]? | select(.main==true) | .variant][0] // [.keyboards[]?.variant][0] // ""' 2>/dev/null || true)
-        caps=$(printf '%s' "$devs" | jq -r 'if ([.keyboards[]? | select(.main==true) | .capsLock][0] // false) then "1" else "0" end' 2>/dev/null || printf '0')
+        kb_info=$(printf '%s' "$devs" | jq -r '
+            [
+                (([.keyboards[]? | select(.main==true) | .active_keymap][0] // [.keyboards[]?.active_keymap][0] // "") | tostring | gsub("[\r\n]"; "")),
+                (([.keyboards[]? | select(.main==true) | .layout][0] // [.keyboards[]?.layout][0] // "") | tostring | gsub("[\r\n]"; "")),
+                (([.keyboards[]? | select(.main==true) | .variant][0] // [.keyboards[]?.variant][0] // "") | tostring | gsub("[\r\n]"; "")),
+                (if ([.keyboards[]? | select(.main==true) | .capsLock][0] // false) then "1" else "0" end)
+            ] | join("\n")
+        ' 2>/dev/null || true)
+        if [ -n "$kb_info" ]; then
+            {
+                IFS= read -r kb || true
+                IFS= read -r kblayouts || true
+                IFS= read -r kbvariants || true
+                IFS= read -r caps || true
+            } <<EOF
+$kb_info
+EOF
+        fi
     fi
 fi
 if [ -z "$kblayouts" ] && [ -r /etc/X11/xorg.conf.d/00-keyboard.conf ]; then
-    kblayouts=$(awk '/Option[[:space:]]+"XkbLayout"/{gsub(/"/,"",$3); print $3; exit}' /etc/X11/xorg.conf.d/00-keyboard.conf 2>/dev/null || true)
-    kbvariants=$(awk '/Option[[:space:]]+"XkbVariant"/{gsub(/"/,"",$3); print $3; exit}' /etc/X11/xorg.conf.d/00-keyboard.conf 2>/dev/null || true)
+    x11_kb=$(awk '
+        /Option[[:space:]]+"XkbLayout"/ && l == "" { gsub(/"/, "", $3); l = $3 }
+        /Option[[:space:]]+"XkbVariant"/ && v == "" { gsub(/"/, "", $3); v = $3 }
+        END { printf "%s\n%s\n", l, v }
+    ' /etc/X11/xorg.conf.d/00-keyboard.conf 2>/dev/null || true)
+    {
+        IFS= read -r kblayouts || true
+        IFS= read -r kbvariants || true
+    } <<EOF
+$x11_kb
+EOF
 fi
 if [ -z "$kblayouts" ] && [ -r /etc/vconsole.conf ]; then
-    kblayouts=$(awk -F= '/^XKBLAYOUT=/{gsub(/"/,"",$2); print $2; exit}' /etc/vconsole.conf 2>/dev/null || true)
-    kbvariants=$(awk -F= '/^XKBVARIANT=/{gsub(/"/,"",$2); print $2; exit}' /etc/vconsole.conf 2>/dev/null || true)
+    vc_kb=$(awk -F= '
+        /^XKBLAYOUT=/ && l == "" { gsub(/"/, "", $2); l = $2 }
+        /^XKBVARIANT=/ && v == "" { gsub(/"/, "", $2); v = $2 }
+        END { printf "%s\n%s\n", l, v }
+    ' /etc/vconsole.conf 2>/dev/null || true)
+    {
+        IFS= read -r kblayouts || true
+        IFS= read -r kbvariants || true
+    } <<EOF
+$vc_kb
+EOF
 fi
 if [ "$caps" != "1" ]; then
-    grep -q '^1$' /sys/class/leds/*capslock/brightness 2>/dev/null && caps="1" || true
+    for led in /sys/class/leds/*capslock/brightness; do
+        [ -r "$led" ] || continue
+        IFS= read -r val <"$led" 2>/dev/null || val=""
+        if [ "$val" = "1" ]; then
+            caps="1"
+            break
+        fi
+    done
 fi
 
 has_startx=0
@@ -48,12 +87,36 @@ command -v orca >/dev/null 2>&1 && has_orca=1
 
 exec_ok() {
     f=$1
-    te=$(awk -F= '/^TryExec=/{print substr($0, 9); exit}' "$f" 2>/dev/null || true)
+    te=""
+    ex=""
+    parsed=$(awk '
+        /^TryExec=/ && te == "" { te = substr($0, 9) }
+        /^Exec=/ && ex == "" {
+            val = substr($0, 6)
+            sub(/^[[:space:]]+/, "", val)
+            if (substr(val, 1, 1) == "\"") {
+                val = substr(val, 2)
+                sub(/".*/, "", val)
+            } else if (substr(val, 1, 1) == "\047") {
+                val = substr(val, 2)
+                sub(/\047.*/, "", val)
+            } else {
+                sub(/[[:space:]].*/, "", val)
+            }
+            ex = val
+        }
+        END { printf "%s\n%s\n", te, ex }
+    ' "$f" 2>/dev/null || true)
+    {
+        IFS= read -r te || true
+        IFS= read -r ex || true
+    } <<EOF
+$parsed
+EOF
     if [ -n "$te" ]; then
         case "$te" in /*) [ -x "$te" ] ;; *) command -v "$te" >/dev/null 2>&1 ;; esac
         return $?
     fi
-    ex=$(awk -F= '/^Exec=/{print substr($0, 6); exit}' "$f" 2>/dev/null | awk '{gsub(/^["\047]|["\047]$/, "", $1); print $1}')
     [ -n "$ex" ] || return 1
     case "$ex" in /*) [ -x "$ex" ] ;; *) command -v "$ex" >/dev/null 2>&1 ;; esac
 }
@@ -113,7 +176,7 @@ jq -n \
     --arg config "$(read_or_empty "$etc/config.json")" \
     --arg state "$(read_or_empty "$state/state.json")" \
     --arg passwd "$(read_or_empty /etc/passwd)" \
-    --argjson accounts "$accounts" \
-    --argjson profiles "$profiles" \
-    --argjson sessions "$sessions" \
+    --argjson accounts "${accounts:-[]}" \
+    --argjson profiles "${profiles:-[]}" \
+    --argjson sessions "${sessions:-[]}" \
     '{hostname:$hostname,wifi:$wifi,eth:$eth,kb:$kb,kblayouts:$kblayouts,kbvariants:$kbvariants,caps:$caps,hasStartx:$hasStartx,hasOrca:$hasOrca,config:$config,state:$state,passwd:$passwd,accounts:$accounts,profiles:$profiles,sessions:$sessions}'

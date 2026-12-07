@@ -161,4 +161,36 @@ bash "$ROOT/scripts/install.sh" --uninstall --root "$STAGE" >/dev/null
 grep -q '# original' "$STAGE/etc/greetd/config.toml" || fail "uninstall did not restore greetd config backup"
 ! grep -q 'pam_gnome_keyring\.so' "$STAGE/etc/pam.d/greetd" || fail "uninstall did not restore greetd PAM backup"
 
+# Verify discover.sh produces valid JSON and handles quoted Exec + TryExec filtering.
+DISC="$TMP/discover"
+mkdir -p "$DISC/etc" "$DISC/cache/users/alice" "$DISC/state" "$DISC/wl" "$DISC/xs" "$DISC/bin dir"
+printf '{"variant":"lerp"}\n' >"$DISC/etc/config.json"
+printf '{"lastUser":"alice"}\n' >"$DISC/state/state.json"
+printf '{"darkMode":false}\n' >"$DISC/cache/users/alice/profile.json"
+printf 'wp' >"$DISC/cache/users/alice/wallpaper.png"
+printf '#!/bin/sh\nexit 0\n' >"$DISC/bin dir/my compositor"
+chmod 755 "$DISC/bin dir/my compositor"
+cat >"$DISC/wl/quoted.desktop" <<EOF
+[Desktop Entry]
+Name=Quoted
+Exec="$DISC/bin dir/my compositor" --flag
+Type=Application
+EOF
+cat >"$DISC/wl/missing.desktop" <<'EOF'
+[Desktop Entry]
+Name=Missing
+TryExec=/nonexistent-binary-for-lerp-test
+Exec=/bin/true
+Type=Application
+EOF
+disc_json=$(sh "$ROOT/qml/LerpGreeterBackend/discover.sh" \
+    "$DISC/etc" "$DISC/cache" "$DISC/state" "$DISC/wl" "$DISC/xs")
+printf '%s' "$disc_json" | jq -e '
+    (.config | fromjson | .variant == "lerp")
+    and (.state | fromjson | .lastUser == "alice")
+    and (.profiles | any(.user == "alice" and (.wallpaper | endswith("/wallpaper.png"))))
+    and (.sessions | any(.path | endswith("/quoted.desktop")))
+    and (.sessions | all(.path | endswith("/missing.desktop") | not))
+' >/dev/null || fail "discover.sh JSON output unexpected"
+
 echo "install-test: ok"
