@@ -18,8 +18,16 @@ export PATH="/opt/lerp/current/bin:$PATH"
 export QML_IMPORT_PATH="$greeter_dir/qml:/opt/lerp/current/qml${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}"
 export XDG_CONFIG_HOME="$greeter_dir"
 export XDG_STATE_HOME="$state_dir"
-export XDG_CACHE_HOME="${XDG_RUNTIME_DIR:-/tmp}/lerp-greeter-cache"
-mkdir -p "$XDG_CACHE_HOME" 2>/dev/null || true
+if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ] && [ -w "$XDG_RUNTIME_DIR" ]; then
+    xdg_cache_dir="$XDG_RUNTIME_DIR/lerp-greeter-cache"
+    mkdir -p "$xdg_cache_dir" 2>/dev/null || true
+elif [ -d "$state_dir" ] && [ -w "$state_dir" ] && mkdir -p "$state_dir/cache" 2>/dev/null; then
+    xdg_cache_dir="$state_dir/cache"
+else
+    xdg_cache_dir=$(mktemp -d "${TMPDIR:-/tmp}/lerp-greeter-cache.XXXXXX")
+fi
+chmod 0700 "$xdg_cache_dir" 2>/dev/null || true
+export XDG_CACHE_HOME="$xdg_cache_dir"
 export QT_QPA_PLATFORM="wayland"
 export QT_WAYLAND_DISABLE_WINDOWDECORATION="1"
 export XCURSOR_SIZE="${XCURSOR_SIZE:-24}"

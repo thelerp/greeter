@@ -184,6 +184,17 @@ run_write() {
     fi
 }
 
+restorecon_bin=$(PATH="/usr/sbin:/sbin:$PATH"; command -v restorecon 2>/dev/null || true)
+
+relabel_synced() {
+    [ -n "$restorecon_bin" ] || return 0
+    [ "$(id -u)" -eq 0 ] || [ "$sync_system" -eq 1 ] || return 0
+    target_dir=$1
+    shift
+    [ -e "$1" ] || return 0
+    run_write "$target_dir" "$restorecon_bin" -RF "$@" >/dev/null 2>&1 || true
+}
+
 install -d -m 0755 "$user_dir" 2>/dev/null || sudo install -d -m 0755 "$user_dir"
 
 for stale in "$user_dir"/wallpaper "$user_dir"/wallpaper.*; do
@@ -202,6 +213,7 @@ tmp_profile=$(mktemp "${TMPDIR:-/tmp}/lerp-greeter-profile.XXXXXX")
 trap 'rm -f "$tmp_profile"' EXIT HUP INT TERM
 printf '%s\n' "$profile_json" >"$tmp_profile"
 run_write "$user_dir" install -m 0644 "$tmp_profile" "$user_dir/profile.json"
+relabel_synced "$user_dir" "$user_dir"
 
 if [ "$sync_system" -eq 1 ]; then
     install -d -m 0755 "$etc_dir" 2>/dev/null || sudo install -d -m 0755 "$etc_dir"
@@ -216,6 +228,7 @@ if [ "$sync_system" -eq 1 ]; then
             run_write "$etc_dir" install -m 0644 "$src" "$dst"
         fi
     done
+    relabel_synced "$etc_dir" "$etc_dir"
     if [ -n "$hyprlerp_src" ]; then
         if ! cmp -s "$hyprlerp_src" "$compositor_dest" 2>/dev/null; then
             comp_dir=$(dirname -- "$compositor_dest")
@@ -223,6 +236,7 @@ if [ "$sync_system" -eq 1 ]; then
             comp_tmp="$compositor_dest.tmp.$$"
             if run_write "$comp_dir" install -m 0755 "$hyprlerp_src" "$comp_tmp"; then
                 run_write "$comp_dir" mv -f "$comp_tmp" "$compositor_dest"
+                relabel_synced "$comp_dir" "$compositor_dest"
             else
                 run_write "$comp_dir" rm -f "$comp_tmp" 2>/dev/null || true
                 exit 1

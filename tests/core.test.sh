@@ -102,7 +102,7 @@ const KeyboardLayouts = loadQmlLib("KeyboardLayouts.js");
     assert.strictEqual(st.errorMessage, "Incorrect password");
 }
 
-// Switching user cancels an active greetd session; empty usernames are rejected.
+// Switching user cancels an active greetd session (including while prompting); empty usernames are rejected.
 {
     let st = GreeterState.createState("alice");
     st = GreeterState.beginAuth(st, "alice", null).state;
@@ -111,6 +111,23 @@ const KeyboardLayouts = loadQmlLib("KeyboardLayouts.js");
     assert.strictEqual(r.state.username, "bob");
     assert.strictEqual(r.state.phase, "idle");
     assert.strictEqual(r.state.sessionActive, false);
+
+    let prompting = GreeterState.beginAuth(GreeterState.createState("alice"), "alice", null).state;
+    prompting = GreeterState.onAuthMessage(prompting, "Verification code:", false, true, true).state;
+    assert.strictEqual(prompting.phase, "prompting");
+    assert.strictEqual(GreeterState.isBusy(prompting), false);
+    const edited = GreeterState.selectUser(prompting, "charlie");
+    eq(edited.action, { type: "cancelSession" });
+    assert.strictEqual(edited.state.username, "charlie");
+    assert.strictEqual(edited.state.phase, "idle");
+    assert.strictEqual(edited.state.sessionActive, false);
+
+    // Ensure GreeterBackend.setCustomUsername guards busy and dispatches applyResult().
+    const backendSrc = fs.readFileSync(path.join(dir, "GreeterBackend.qml"), "utf8");
+    const m = backendSrc.match(/function\s+setCustomUsername\s*\([^)]*\)\s*\{([\s\S]*?)\}/);
+    assert.ok(m, "setCustomUsername function not found in GreeterBackend.qml");
+    assert.ok(/if\s*\(\s*busy\s*\)\s*return\s*;/.test(m[1]), "setCustomUsername must guard if (busy) return");
+    assert.ok(/applyResult\s*\(\s*GreeterState\.selectUser\s*\(/.test(m[1]), "setCustomUsername must dispatch applyResult(GreeterState.selectUser(...))");
 
     const empty = GreeterState.beginAuth(GreeterState.createState(""), "", "pw");
     assert.strictEqual(empty.action, null);

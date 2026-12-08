@@ -151,8 +151,9 @@ Scope {
     }
 
     function setCustomUsername(name) {
+        if (busy) return;
         customUsername = name;
-        machine = GreeterState.selectUser(machine, name).state;
+        applyResult(GreeterState.selectUser(machine, name));
     }
 
     function selectSession(idx) {
@@ -177,7 +178,13 @@ Scope {
         applyResult(GreeterState.submitInput(machine, payload));
     }
 
+    function cancelPendingLaunch() {
+        launchTimer.stop();
+        leaving = false;
+    }
+
     function cancelAuth() {
+        cancelPendingLaunch();
         input = "";
         pendingPowerAction = "";
         applyResult(GreeterState.cancel(machine));
@@ -288,7 +295,7 @@ Scope {
         if (!(z >= 1.0 && z <= 3.0)) z = 1.0;
         zoomLevel = z;
         if (!preview) {
-            zoomProc.command = ["hyprctl", "keyword", "cursor:zoom_factor", z.toFixed(2)];
+            zoomProc.command = ["hyprctl", "eval", "hl.config({ cursor = { zoom_factor = " + z.toFixed(2) + " } })"];
             zoomProc.running = true;
         }
     }
@@ -322,10 +329,11 @@ Scope {
         kbLayout = chosen.label;
         persistState();
         if (preview) return;
+        var luaExpr = "hl.config({ input = { kb_layout = " + JSON.stringify(merged.layoutCsv) + ", kb_variant = " + JSON.stringify(merged.variantCsv) + " } })";
         kbApplyProc.command = [
             "sh", "-c",
-            'hyprctl --batch "keyword input:kb_layout $1; keyword input:kb_variant $2" >/dev/null 2>&1 || true; hyprctl switchxkblayout all "$3" >/dev/null 2>&1 || true',
-            "lerp-greeter-kb", merged.layoutCsv, merged.variantCsv, String(merged.index)
+            'hyprctl eval "$1" >/dev/null 2>&1 || true; hyprctl switchxkblayout all "$2" >/dev/null 2>&1 || true',
+            "lerp-greeter-kb", luaExpr, String(merged.index)
         ];
         kbApplyProc.running = true;
     }
@@ -415,9 +423,10 @@ Scope {
         if (mockStage === "create") {
             applyResult(GreeterState.onAuthMessage(machine, "Password:", false, true, false));
         } else if (mockStage === "respond") {
-            if (debugFlags.mockFail || mockLastResponse === "wrong")
+            if (debugFlags.mockFail || mockLastResponse === "wrong") {
+                cancelPendingLaunch();
                 applyResult(GreeterState.onAuthFailure(machine, "Incorrect password"));
-            else if (debugFlags.mock2fa && !machine.echoResponse)
+            } else if (debugFlags.mock2fa && !machine.echoResponse)
                 applyResult(GreeterState.onAuthMessage(machine, "Verification code:", false, true, true));
             else
                 applyResult(GreeterState.onReadyToLaunch(machine));
@@ -569,6 +578,7 @@ Scope {
             backend.applyResult(GreeterState.onAuthMessage(backend.machine, message, error, responseRequired, echoResponse));
         }
         function onAuthFailure(message) {
+            backend.cancelPendingLaunch();
             backend.input = "";
             backend.applyResult(GreeterState.onAuthFailure(backend.machine, message));
         }
@@ -579,6 +589,7 @@ Scope {
             backend.applyResult(GreeterState.onLaunched(backend.machine));
         }
         function onError(errMsg) {
+            backend.cancelPendingLaunch();
             backend.input = "";
             backend.applyResult(GreeterState.onError(backend.machine, errMsg));
         }

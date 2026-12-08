@@ -119,9 +119,36 @@ bash "$ROOT/scripts/install.sh" --root "$STAGE" --seamless testuser >/dev/null
 [ -f "$STAGE/usr/share/lerp-greeter/qml/LerpGreeterBackend/qmldir" ] || fail "missing staged LerpGreeterBackend/qmldir"
 [ -f "$STAGE/usr/share/lerp-greeter/qml/LerpGreeterBackend/GreeterBackend.qml" ] || fail "missing staged GreeterBackend.qml"
 [ -f "$STAGE/usr/share/lerp-greeter/qml/LerpGreeterBackend/discover.sh" ] || fail "missing staged discover.sh"
+[ -x "$STAGE/usr/share/lerp-greeter/qml/LerpGreeterBackend/discover.sh" ] || fail "staged discover.sh is not executable"
 [ -f "$STAGE/usr/share/lerp-greeter/ui/shell.qml" ] || fail "missing staged ui/shell.qml"
 [ -f "$STAGE/usr/share/lerp-greeter/qml/LerpSurfaceKit/qmldir" ] || fail "missing staged qml/LerpSurfaceKit/qmldir"
 [ -f "$STAGE/usr/share/lerp-greeter/hyprland.lua" ] || fail "missing staged hyprland.lua"
+writable_share=$(find "$STAGE/usr/share/lerp-greeter" -perm /022)
+[ -z "$writable_share" ] || fail "staged /usr/share/lerp-greeter contains group/world-writable entries: $writable_share"
+[ ! -x "$STAGE/usr/share/lerp-greeter/qml/LerpGreeterBackend/GreeterBackend.qml" ] || fail "staged GreeterBackend.qml must not be executable"
+
+# Even a permissive 0777/0666 theme source must install with locked-down 0755/0644 permissions.
+PERMISSIVE_THEME="$TMP/permissive-theme"
+STAGE_PERM="$TMP/stage-perm"
+mkdir -p "$PERMISSIVE_THEME"
+printf 'import QtQuick\nItem {}\n' >"$PERMISSIVE_THEME/shell.qml"
+chmod 0777 "$PERMISSIVE_THEME"
+chmod 0666 "$PERMISSIVE_THEME/shell.qml"
+bash "$ROOT/scripts/install.sh" --root "$STAGE_PERM" --theme "$PERMISSIVE_THEME" >/dev/null
+perm_writable=$(find "$STAGE_PERM/usr/share/lerp-greeter" -perm /022)
+[ -z "$perm_writable" ] || fail "install preserved group/world-writable permissions from theme: $perm_writable"
+[ -x "$STAGE_PERM/usr/share/lerp-greeter/qml/LerpGreeterBackend/discover.sh" ] || fail "staged discover.sh lost +x with custom theme"
+
+# Verify lerp-greeter-session never falls back to predictable /tmp/lerp-greeter-cache when XDG_RUNTIME_DIR is unset.
+! grep -q '/tmp/lerp-greeter-cache' "$ROOT/bin/lerp-greeter-session" \
+    || fail "lerp-greeter-session still references predictable /tmp/lerp-greeter-cache"
+SESS_STATE="$TMP/sess-state"
+mkdir -p "$SESS_STATE"
+env -u XDG_RUNTIME_DIR LERP_GREETER_STATE="$SESS_STATE" LERP_GREETER_HYPR_CONFIG="$TMP/nonexistent-hypr.lua" \
+    sh "$ROOT/bin/lerp-greeter-session" >/dev/null 2>&1 || true
+[ -d "$SESS_STATE/cache" ] || fail "lerp-greeter-session did not fall back to \$state_dir/cache when XDG_RUNTIME_DIR is unset"
+cache_mode=$(stat -c '%a' "$SESS_STATE/cache")
+[ "$cache_mode" = "700" ] || fail "expected 700 permissions on fallback \$state_dir/cache, got $cache_mode"
 [ -x "$STAGE/usr/local/bin/lerp-greeter-session" ] || fail "missing staged lerp-greeter-session"
 [ -x "$STAGE/usr/local/bin/lerp-greeter-run" ] || fail "missing staged lerp-greeter-run"
 [ -x "$STAGE/usr/local/bin/lerp-greeter-sync" ] || fail "missing staged lerp-greeter-sync"
@@ -160,6 +187,44 @@ bash "$ROOT/scripts/install.sh" --uninstall --root "$STAGE" >/dev/null
 [ ! -e "$STAGE/usr/local/bin/lerp-greeter-session" ] || fail "uninstall left lerp-greeter-session"
 grep -q '# original' "$STAGE/etc/greetd/config.toml" || fail "uninstall did not restore greetd config backup"
 ! grep -q 'pam_gnome_keyring\.so' "$STAGE/etc/pam.d/greetd" || fail "uninstall did not restore greetd PAM backup"
+
+# --root isolation: seamless [initial_session] command must inspect staged root, never host paths.
+STAGE_ROOT_ISO="$TMP/stage-root-iso"
+bash "$ROOT/scripts/install.sh" --root "$STAGE_ROOT_ISO" --seamless testuser >/dev/null
+grep -q '^command = "Hyprland"$' "$STAGE_ROOT_ISO/etc/greetd/config.toml" \
+    || fail "--root seamless leaked host session command instead of falling back to Hyprland"
+
+mkdir -p "$STAGE_ROOT_ISO/usr/bin"
+printf '#!/bin/sh\nexit 0\n' >"$STAGE_ROOT_ISO/usr/bin/start-hyprland"
+chmod 755 "$STAGE_ROOT_ISO/usr/bin/start-hyprland"
+bash "$ROOT/scripts/install.sh" --root "$STAGE_ROOT_ISO" --seamless testuser >/dev/null
+grep -q '^command = "start-hyprland"$' "$STAGE_ROOT_ISO/etc/greetd/config.toml" \
+    || fail "--root seamless did not pick staged start-hyprland"
+
+mkdir -p "$STAGE_ROOT_ISO/usr/local/bin"
+printf '#!/bin/sh\nexit 0\n' >"$STAGE_ROOT_ISO/usr/local/bin/hyprlerp-session"
+chmod 755 "$STAGE_ROOT_ISO/usr/local/bin/hyprlerp-session"
+bash "$ROOT/scripts/install.sh" --root "$STAGE_ROOT_ISO" --seamless testuser >/dev/null
+grep -q '^command = "/usr/local/bin/hyprlerp-session"$' "$STAGE_ROOT_ISO/etc/greetd/config.toml" \
+    || fail "--root seamless did not pick staged hyprlerp-session"
+
+# --uninstall without backup and without agreety must remove Lerp-managed config cleanly.
+bash "$ROOT/scripts/install.sh" --uninstall --root "$STAGE_ROOT_ISO" >/dev/null
+[ ! -e "$STAGE_ROOT_ISO/etc/greetd/config.toml" ] \
+    || fail "uninstall without backup or agreety left broken config.toml behind"
+
+# --uninstall without backup when agreety is present must revert to safe agreety config.
+STAGE_AGREETY="$TMP/stage-agreety"
+mkdir -p "$STAGE_AGREETY/usr/bin"
+printf '#!/bin/sh\nexit 0\n' >"$STAGE_AGREETY/usr/bin/agreety"
+chmod 755 "$STAGE_AGREETY/usr/bin/agreety"
+bash "$ROOT/scripts/install.sh" --root "$STAGE_AGREETY" >/dev/null
+bash "$ROOT/scripts/install.sh" --uninstall --root "$STAGE_AGREETY" >/dev/null
+[ -f "$STAGE_AGREETY/etc/greetd/config.toml" ] || fail "uninstall with agreety did not write fallback config.toml"
+grep -q 'command = "agreety --cmd /bin/sh"' "$STAGE_AGREETY/etc/greetd/config.toml" \
+    || fail "uninstall fallback config did not revert to agreety"
+! grep -q 'lerp-greeter-session' "$STAGE_AGREETY/etc/greetd/config.toml" \
+    || fail "uninstall fallback config still references deleted lerp-greeter-session"
 
 # Verify discover.sh produces valid JSON and handles quoted Exec + TryExec filtering.
 DISC="$TMP/discover"

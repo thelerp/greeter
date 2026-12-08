@@ -101,8 +101,48 @@ restore_backup() {
     if [[ -n "$latest" ]]; then
         echo "Restoring $label from $latest"
         run_priv cp -a "$latest" "$target"
+        return 0
+    fi
+    return 1
+}
+
+relabel_selinux() {
+    [[ -z "$ROOT_PREFIX" ]] || return 0
+    local restorecon_bin
+    restorecon_bin=$(PATH="/usr/sbin:/sbin:$PATH"; command -v restorecon 2>/dev/null || true)
+    [[ -n "$restorecon_bin" ]] || return 0
+    local -a targets=()
+    local p
+    for p in "$@"; do
+        if ((DRY_RUN)) || [[ -e "$p" ]]; then
+            targets+=("$p")
+        fi
+    done
+    ((${#targets[@]} > 0)) || return 0
+    run_priv "$restorecon_bin" -RF "${targets[@]}" 2>/dev/null || true
+}
+
+has_agreety() {
+    if [[ -n "$ROOT_PREFIX" ]]; then
+        [[ -x "${ROOT_PREFIX}/usr/bin/agreety" || -x "${ROOT_PREFIX}/usr/local/bin/agreety" ]]
+    else
+        command -v agreety >/dev/null 2>&1
     fi
 }
+
+copy_tree() {
+    run_priv cp -R --no-preserve=ownership,mode "$1/." "$2/"
+}
+
+GREETER_USER="greeter"
+if [[ -z "$ROOT_PREFIX" ]]; then
+    for cand in greeter _greetd greetd; do
+        if id -u "$cand" >/dev/null 2>&1; then
+            GREETER_USER="$cand"
+            break
+        fi
+    done
+fi
 
 backup_file() {
     local target=$1
@@ -168,8 +208,30 @@ if ((UNINSTALL)); then
     echo "Removing greeter from ${ROOT_PREFIX:-/}..."
     run_priv rm -rf "$TARGET_SHARE"
     run_priv rm -f "$TARGET_BIN/lerp-greeter-session" "$TARGET_BIN/lerp-greeter-run" "$TARGET_BIN/lerp-greeter-sync"
-    restore_backup "$TARGET_GREETD_CFG" "greetd config"
-    restore_backup "$TARGET_PAM_GREETD" "greetd PAM config"
+    if ! restore_backup "$TARGET_GREETD_CFG" "greetd config" \
+        && [[ -f "$TARGET_GREETD_CFG" ]] \
+        && grep -Eq '^# Managed by Lerp greeter|/usr/local/bin/lerp-greeter-session' "$TARGET_GREETD_CFG"; then
+        if has_agreety; then
+            echo "No greetd config backup found; reverting $TARGET_GREETD_CFG to agreety fallback."
+            tmp_fallback=$(mktemp "${TMPDIR:-/tmp}/lerp-greetd-fallback.XXXXXX")
+            trap 'rm -f "$tmp_fallback"' EXIT HUP INT TERM
+            cat >"$tmp_fallback" <<EOF
+[terminal]
+vt = 1
+
+[default_session]
+command = "agreety --cmd /bin/sh"
+user = "$GREETER_USER"
+EOF
+            run_priv install -m 0644 "$tmp_fallback" "$TARGET_GREETD_CFG"
+        else
+            echo "No greetd config backup found and agreety is not installed; removing Lerp-managed $TARGET_GREETD_CFG to avoid referencing deleted /usr/local/bin/lerp-greeter-session."
+            echo "Reconfigure /etc/greetd/config.toml or disable greetd.service before rebooting."
+            run_priv rm -f "$TARGET_GREETD_CFG"
+        fi
+    fi
+    restore_backup "$TARGET_PAM_GREETD" "greetd PAM config" || true
+    relabel_selinux "$TARGET_GREETD_DIR" "$TARGET_PAM_GREETD"
     echo "Greeter removed. State and cache under $TARGET_STATE and $TARGET_CACHE were preserved."
     exit 0
 fi
@@ -208,27 +270,22 @@ if [[ -z "$ROOT_PREFIX" ]]; then
     fi
 fi
 
-GREETER_USER="greeter"
-if [[ -z "$ROOT_PREFIX" ]]; then
-    for cand in greeter _greetd greetd; do
-        if id -u "$cand" >/dev/null 2>&1; then
-            GREETER_USER="$cand"
-            break
-        fi
-    done
-fi
-
 run_priv install -d -m 0755 "$TARGET_SHARE" "$TARGET_BIN" "$TARGET_ETC" "$TARGET_SESSIONS"
 run_priv rm -rf "$TARGET_SHARE"
 run_priv install -d -m 0755 "$TARGET_SHARE/qml" "$TARGET_SHARE/ui"
-run_priv cp -a "$BACKEND_QML_SRC/." "$TARGET_SHARE/qml/"
-run_priv cp -a "$THEME_DIR/." "$TARGET_SHARE/ui/"
+copy_tree "$BACKEND_QML_SRC" "$TARGET_SHARE/qml"
+copy_tree "$THEME_DIR" "$TARGET_SHARE/ui"
 SURFACE_KIT_DIR="$(dirname -- "$THEME_DIR")/LerpSurfaceKit"
 if [[ -d "$SURFACE_KIT_DIR" ]]; then
     run_priv install -d -m 0755 "$TARGET_SHARE/qml/LerpSurfaceKit"
-    run_priv cp -a "$SURFACE_KIT_DIR/." "$TARGET_SHARE/qml/LerpSurfaceKit/"
+    copy_tree "$SURFACE_KIT_DIR" "$TARGET_SHARE/qml/LerpSurfaceKit"
 fi
 run_priv install -m 0644 "$HYPR_SRC" "$TARGET_SHARE/hyprland.lua"
+run_priv chmod -R u=rwX,go=rX "$TARGET_SHARE"
+run_priv chmod 0755 "$TARGET_SHARE/qml/LerpGreeterBackend/discover.sh"
+if [[ -z "$ROOT_PREFIX" ]]; then
+    run_priv chown -R root:root "$TARGET_SHARE"
+fi
 run_priv install -m 0755 "$SESSION_BIN_SRC" "$TARGET_BIN/lerp-greeter-session"
 run_priv install -m 0755 "$RUN_BIN_SRC" "$TARGET_BIN/lerp-greeter-run"
 run_priv install -m 0755 "$SYNC_BIN_SRC" "$TARGET_BIN/lerp-greeter-sync"
@@ -258,9 +315,9 @@ seamless = true
 EOF
     if [[ -n "$SEAMLESS_USER" ]]; then
         seamless_cmd="Hyprland"
-        if [[ -x "${ROOT_PREFIX}/usr/local/bin/hyprlerp-session" || -x "/usr/local/bin/hyprlerp-session" ]]; then
+        if [[ -x "${ROOT_PREFIX}/usr/local/bin/hyprlerp-session" ]]; then
             seamless_cmd="/usr/local/bin/hyprlerp-session"
-        elif [[ -x "${ROOT_PREFIX}/usr/bin/start-hyprland" || -x "/usr/bin/start-hyprland" ]]; then
+        elif [[ -x "${ROOT_PREFIX}/usr/bin/start-hyprland" ]]; then
             seamless_cmd="start-hyprland"
         fi
         cat <<EOF
@@ -283,6 +340,17 @@ if [[ -f "$TARGET_GREETD_CFG" ]] && ! grep -q '^# Managed by Lerp greeter' "$TAR
 fi
 run_priv install -m 0644 "$tmp_cfg" "$TARGET_GREETD_CFG"
 wire_greetd_pam
+relabel_selinux \
+    "$TARGET_SHARE" \
+    "$TARGET_ETC" \
+    "$TARGET_GREETD_DIR" \
+    "$TARGET_BIN/lerp-greeter-session" \
+    "$TARGET_BIN/lerp-greeter-run" \
+    "$TARGET_BIN/lerp-greeter-sync" \
+    "$TARGET_STATE" \
+    "$TARGET_CACHE" \
+    "$TARGET_PAM_GREETD" \
+    "$TARGET_SESSIONS/lerp-session.desktop"
 
 if ((!NO_ENABLE)) && [[ -z "$ROOT_PREFIX" ]] && command -v systemctl >/dev/null 2>&1; then
     conflicts=()

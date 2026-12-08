@@ -25,6 +25,11 @@ if [ -n "$home_refs" ]; then
     err "greeter references HOME or /home:\n$home_refs"
 fi
 
+keyword_refs=$(grep -rnE 'hyprctl[[:space:]].*keyword\b|keyword[[:space:]]+(cursor|input):' "$QML_DIR" --include='*.qml' --include='*.js' || true)
+if [ -n "$keyword_refs" ]; then
+    err "greeter uses removed hyprctl keyword IPC instead of hyprctl eval:\n$keyword_refs"
+fi
+
 QMLLINT=""
 for c in /usr/lib/qt6/bin/qmllint /usr/lib64/qt6/bin/qmllint qmllint; do
     if command -v "$c" >/dev/null 2>&1 || [ -x "$c" ]; then
