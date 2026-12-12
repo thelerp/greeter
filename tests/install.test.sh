@@ -121,22 +121,28 @@ bash "$ROOT/scripts/install.sh" --root "$STAGE" --seamless testuser >/dev/null
 [ -f "$STAGE/usr/share/lerp-greeter/qml/LerpGreeterBackend/discover.sh" ] || fail "missing staged discover.sh"
 [ -x "$STAGE/usr/share/lerp-greeter/qml/LerpGreeterBackend/discover.sh" ] || fail "staged discover.sh is not executable"
 [ -f "$STAGE/usr/share/lerp-greeter/ui/shell.qml" ] || fail "missing staged ui/shell.qml"
-[ -f "$STAGE/usr/share/lerp-greeter/qml/LerpSurfaceKit/qmldir" ] || fail "missing staged qml/LerpSurfaceKit/qmldir"
+if [ -d "$ROOT/../mac/config/quickshell/LerpSurfaceKit" ]; then
+    [ -f "$STAGE/usr/share/lerp-greeter/qml/LerpSurfaceKit/qmldir" ] || fail "missing staged qml/LerpSurfaceKit/qmldir"
+fi
 [ -f "$STAGE/usr/share/lerp-greeter/hyprland.lua" ] || fail "missing staged hyprland.lua"
 writable_share=$(find "$STAGE/usr/share/lerp-greeter" -perm /022)
 [ -z "$writable_share" ] || fail "staged /usr/share/lerp-greeter contains group/world-writable entries: $writable_share"
 [ ! -x "$STAGE/usr/share/lerp-greeter/qml/LerpGreeterBackend/GreeterBackend.qml" ] || fail "staged GreeterBackend.qml must not be executable"
 
-# Even a permissive 0777/0666 theme source must install with locked-down 0755/0644 permissions.
-PERMISSIVE_THEME="$TMP/permissive-theme"
+# Even a permissive 0777/0666 theme source (plus sibling LerpSurfaceKit) must install with locked-down 0755/0644 permissions.
+PERMISSIVE_ROOT="$TMP/permissive-root"
+PERMISSIVE_THEME="$PERMISSIVE_ROOT/LerpGreeter"
+PERMISSIVE_KIT="$PERMISSIVE_ROOT/LerpSurfaceKit"
 STAGE_PERM="$TMP/stage-perm"
-mkdir -p "$PERMISSIVE_THEME"
+mkdir -p "$PERMISSIVE_THEME" "$PERMISSIVE_KIT"
 printf 'import QtQuick\nItem {}\n' >"$PERMISSIVE_THEME/shell.qml"
-chmod 0777 "$PERMISSIVE_THEME"
-chmod 0666 "$PERMISSIVE_THEME/shell.qml"
+printf 'module LerpSurfaceKit\n' >"$PERMISSIVE_KIT/qmldir"
+chmod 0777 "$PERMISSIVE_THEME" "$PERMISSIVE_KIT"
+chmod 0666 "$PERMISSIVE_THEME/shell.qml" "$PERMISSIVE_KIT/qmldir"
 bash "$ROOT/scripts/install.sh" --root "$STAGE_PERM" --theme "$PERMISSIVE_THEME" >/dev/null
 perm_writable=$(find "$STAGE_PERM/usr/share/lerp-greeter" -perm /022)
 [ -z "$perm_writable" ] || fail "install preserved group/world-writable permissions from theme: $perm_writable"
+[ -f "$STAGE_PERM/usr/share/lerp-greeter/qml/LerpSurfaceKit/qmldir" ] || fail "missing staged custom-theme qml/LerpSurfaceKit/qmldir"
 [ -x "$STAGE_PERM/usr/share/lerp-greeter/qml/LerpGreeterBackend/discover.sh" ] || fail "staged discover.sh lost +x with custom theme"
 
 # Verify lerp-greeter-session never falls back to predictable /tmp/lerp-greeter-cache when XDG_RUNTIME_DIR is unset.
@@ -225,6 +231,28 @@ grep -q 'command = "agreety --cmd /bin/sh"' "$STAGE_AGREETY/etc/greetd/config.to
     || fail "uninstall fallback config did not revert to agreety"
 ! grep -q 'lerp-greeter-session' "$STAGE_AGREETY/etc/greetd/config.toml" \
     || fail "uninstall fallback config still references deleted lerp-greeter-session"
+
+# Bundled greetlerp (/opt/lerp/current/bin/greetd) provisions greetlerp.service + minimal PAM, and cleans up on uninstall.
+STAGE_BUNDLED="$TMP/stage-bundled"
+mkdir -p "$STAGE_BUNDLED/opt/lerp/current/bin" "$STAGE_BUNDLED/usr/bin"
+printf '#!/bin/sh\nexit 0\n' >"$STAGE_BUNDLED/opt/lerp/current/bin/greetd"
+printf '#!/bin/sh\nexit 0\n' >"$STAGE_BUNDLED/opt/lerp/current/bin/agreety"
+printf '#!/bin/sh\nexit 0\n' >"$STAGE_BUNDLED/usr/bin/hyprlerp-session"
+chmod 755 "$STAGE_BUNDLED/opt/lerp/current/bin/greetd" "$STAGE_BUNDLED/opt/lerp/current/bin/agreety" "$STAGE_BUNDLED/usr/bin/hyprlerp-session"
+bash "$ROOT/scripts/install.sh" --root "$STAGE_BUNDLED" --seamless testuser --bin-dir /usr/bin >/dev/null
+[ -x "$STAGE_BUNDLED/usr/bin/lerp-greeter-session" ] || fail "missing --bin-dir /usr/bin/lerp-greeter-session"
+grep -q '^command = "/usr/bin/hyprlerp-session"$' "$STAGE_BUNDLED/etc/greetd/config.toml" \
+    || fail "seamless did not prefer /usr/bin/hyprlerp-session"
+grep -q '^command = "/usr/bin/lerp-greeter-session"$' "$STAGE_BUNDLED/etc/greetd/config.toml" \
+    || fail "--bin-dir did not update [default_session] command"
+[ -f "$STAGE_BUNDLED/etc/systemd/system/greetlerp.service" ] \
+    || fail "bundled greetlerp did not install greetlerp.service"
+grep -q '^ExecStart=/opt/lerp/current/bin/greetd$' "$STAGE_BUNDLED/etc/systemd/system/greetlerp.service" \
+    || fail "greetlerp.service ExecStart mismatch"
+[ -f "$STAGE_BUNDLED/etc/pam.d/greetd" ] || fail "bundled greetlerp did not provision minimal /etc/pam.d/greetd"
+bash "$ROOT/scripts/install.sh" --uninstall --root "$STAGE_BUNDLED" --bin-dir /usr/bin >/dev/null
+[ ! -e "$STAGE_BUNDLED/etc/systemd/system/greetlerp.service" ] \
+    || fail "uninstall left managed greetlerp.service behind"
 
 # Verify discover.sh produces valid JSON and handles quoted Exec + TryExec filtering.
 DISC="$TMP/discover"

@@ -13,6 +13,7 @@ NO_ENABLE=0
 SEAMLESS_USER=""
 ROOT_PREFIX=""
 THEME_DIR=""
+BIN_DIR_OPT=""
 
 usage() {
     cat <<'EOF'
@@ -21,6 +22,7 @@ usage: scripts/install.sh [options]
   --dry-run            print actions without modifying the filesystem
   --theme DIR          greeter UI theme directory containing shell.qml
                        (default: ../mac/config/quickshell/LerpGreeter, or built-in fallback)
+  --bin-dir DIR        target bin directory for greeter helpers (default: /usr/local/bin)
   --seamless [USER]    configure greetd [initial_session] for single-user LUKS auto-login
                        (logging out still drops cleanly into the greeter)
   --no-enable          install files and greetd config without enabling greetd.service
@@ -37,6 +39,10 @@ while (($#)); do
         --theme)
             shift
             THEME_DIR="${1:?missing --theme directory}"
+            ;;
+        --bin-dir)
+            shift
+            BIN_DIR_OPT="${1:?missing --bin-dir directory}"
             ;;
         --seamless)
             if (($# >= 2)) && [[ "$2" != --* ]]; then
@@ -82,8 +88,9 @@ run_priv() {
     fi
 }
 
+BIN_DIR_REL="${BIN_DIR_OPT:-/usr/local/bin}"
 TARGET_SHARE="${ROOT_PREFIX}/usr/share/lerp-greeter"
-TARGET_BIN="${ROOT_PREFIX}/usr/local/bin"
+TARGET_BIN="${ROOT_PREFIX}${BIN_DIR_REL}"
 TARGET_ETC="${ROOT_PREFIX}/etc/lerp-greeter"
 TARGET_STATE="${ROOT_PREFIX}/var/lib/lerp-greeter"
 TARGET_CACHE="${ROOT_PREFIX}/var/cache/lerp-greeter"
@@ -92,6 +99,8 @@ TARGET_GREETD_CFG="${TARGET_GREETD_DIR}/config.toml"
 TARGET_PAM_DIR="${ROOT_PREFIX}/etc/pam.d"
 TARGET_PAM_GREETD="${TARGET_PAM_DIR}/greetd"
 TARGET_SESSIONS="${ROOT_PREFIX}/usr/share/wayland-sessions"
+TARGET_SYSTEMD_DIR="${ROOT_PREFIX}/etc/systemd/system"
+TARGET_SYSTEMD_UNIT="${TARGET_SYSTEMD_DIR}/greetlerp.service"
 
 restore_backup() {
     local target=$1 label=$2 latest="" bak
@@ -124,10 +133,73 @@ relabel_selinux() {
 
 has_agreety() {
     if [[ -n "$ROOT_PREFIX" ]]; then
-        [[ -x "${ROOT_PREFIX}/usr/bin/agreety" || -x "${ROOT_PREFIX}/usr/local/bin/agreety" ]]
+        [[ -x "${ROOT_PREFIX}/usr/lib/greetlerp/bin/agreety" \
+            || -x "${ROOT_PREFIX}/opt/lerp/current/bin/agreety" \
+            || -x "${ROOT_PREFIX}/usr/bin/agreety" \
+            || -x "${ROOT_PREFIX}/usr/local/bin/agreety" ]]
     else
-        command -v agreety >/dev/null 2>&1
+        [[ -n "${LERP_RUNTIME_PREFIX:-}" && -x "${LERP_RUNTIME_PREFIX}/bin/agreety" ]] \
+            || [[ -x "/usr/lib/greetlerp/bin/agreety" ]] \
+            || [[ -x "/opt/lerp/current/bin/agreety" ]] \
+            || command -v agreety >/dev/null 2>&1
     fi
+}
+
+resolve_greetd_bin() {
+    local cand
+    if [[ -n "$ROOT_PREFIX" ]]; then
+        for cand in \
+            "${ROOT_PREFIX}/usr/lib/greetlerp/bin/greetd" \
+            "${ROOT_PREFIX}/opt/lerp/current/bin/greetd" \
+            "${ROOT_PREFIX}/usr/bin/greetd" \
+            "${ROOT_PREFIX}/usr/sbin/greetd" \
+            "${ROOT_PREFIX}/sbin/greetd"; do
+            if [[ -x "$cand" ]]; then
+                printf '%s\n' "${cand#"$ROOT_PREFIX"}"
+                return 0
+            fi
+        done
+        return 1
+    fi
+    for cand in \
+        "${LERP_RUNTIME_PREFIX:+$LERP_RUNTIME_PREFIX/bin/greetd}" \
+        "/usr/lib/greetlerp/bin/greetd" \
+        "/opt/lerp/current/bin/greetd" \
+        "/usr/bin/greetd" \
+        "/usr/sbin/greetd" \
+        "/sbin/greetd"; do
+        if [[ -n "$cand" && -x "$cand" ]]; then
+            printf '%s\n' "$cand"
+            return 0
+        fi
+    done
+    command -v greetd 2>/dev/null || return 1
+}
+
+ensure_greeter_user() {
+    [[ -z "$ROOT_PREFIX" ]] || return 0
+    local cand
+    for cand in greeter _greetd greetd; do
+        if id -u "$cand" >/dev/null 2>&1; then
+            GREETER_USER="$cand"
+            return 0
+        fi
+    done
+    local nologin="/usr/sbin/nologin"
+    [[ -x "$nologin" ]] || nologin="/sbin/nologin"
+    [[ -x "$nologin" ]] || nologin="/bin/false"
+    local -a extra_groups=()
+    local grp
+    for grp in video render input; do
+        getent group "$grp" >/dev/null 2>&1 && extra_groups+=("$grp")
+    done
+    if ((${#extra_groups[@]} > 0)); then
+        local IFS=,
+        run_priv useradd -r -M -s "$nologin" -G "${extra_groups[*]}" greeter
+    else
+        run_priv useradd -r -M -s "$nologin" greeter
+    fi
+    GREETER_USER="greeter"
 }
 
 copy_tree() {
@@ -160,7 +232,38 @@ wire_greetd_pam() {
             break
         fi
     done
-    [[ -n "$src" ]] || return 0
+    if [[ -z "$src" ]]; then
+        [[ -n "${INSTALL_MINIMAL_PAM:-}" ]] || return 0
+        local pam_inc="login"
+        if [[ -r "${ROOT_PREFIX}/etc/pam.d/system-local-login" || -r "${ROOT_PREFIX}/usr/lib/pam.d/system-local-login" ]]; then
+            pam_inc="system-local-login"
+        elif [[ -r "${ROOT_PREFIX}/etc/pam.d/common-auth" ]]; then
+            pam_inc="common"
+        fi
+        tmp_pam=$(mktemp "${TMPDIR:-/tmp}/lerp-greetd-pam.XXXXXX")
+        if [[ "$pam_inc" == "common" ]]; then
+            cat >"$tmp_pam" <<'EOF'
+#%PAM-1.0
+@include common-auth
+-auth      optional     pam_gnome_keyring.so
+@include common-account
+@include common-session
+-session   optional     pam_gnome_keyring.so auto_start
+EOF
+        else
+            cat >"$tmp_pam" <<EOF
+#%PAM-1.0
+auth       include      $pam_inc
+-auth      optional     pam_gnome_keyring.so
+account    include      $pam_inc
+session    include      $pam_inc
+-session   optional     pam_gnome_keyring.so auto_start
+EOF
+        fi
+        run_priv install -d -m 0755 "$TARGET_PAM_DIR"
+        run_priv install -m 0644 "$tmp_pam" "$TARGET_PAM_GREETD"
+        return 0
+    fi
 
     grep -Eq '^[[:space:]]*-?auth[[:space:]].*pam_gnome_keyring\.so' "$src" && need_auth=0
     grep -Eq '^[[:space:]]*-?session[[:space:]].*pam_gnome_keyring\.so' "$src" && need_session=0
@@ -208,9 +311,12 @@ if ((UNINSTALL)); then
     echo "Removing greeter from ${ROOT_PREFIX:-/}..."
     run_priv rm -rf "$TARGET_SHARE"
     run_priv rm -f "$TARGET_BIN/lerp-greeter-session" "$TARGET_BIN/lerp-greeter-run" "$TARGET_BIN/lerp-greeter-sync"
+    if [[ -f "$TARGET_SYSTEMD_UNIT" ]] && grep -q '^# Managed by Lerp greeter' "$TARGET_SYSTEMD_UNIT"; then
+        run_priv rm -f "$TARGET_SYSTEMD_UNIT"
+    fi
     if ! restore_backup "$TARGET_GREETD_CFG" "greetd config" \
         && [[ -f "$TARGET_GREETD_CFG" ]] \
-        && grep -Eq '^# Managed by Lerp greeter|/usr/local/bin/lerp-greeter-session' "$TARGET_GREETD_CFG"; then
+        && grep -Eq '^# Managed by Lerp greeter|lerp-greeter-session' "$TARGET_GREETD_CFG"; then
         if has_agreety; then
             echo "No greetd config backup found; reverting $TARGET_GREETD_CFG to agreety fallback."
             tmp_fallback=$(mktemp "${TMPDIR:-/tmp}/lerp-greetd-fallback.XXXXXX")
@@ -256,7 +362,18 @@ for req in "$BACKEND_QML_SRC/LerpGreeterBackend/qmldir" "$BACKEND_QML_SRC/LerpGr
 done
 
 if [[ -z "$ROOT_PREFIX" ]]; then
-    PATH="/opt/lerp/current/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:$PATH"
+    _rt_path=""
+    for _rt_bin in \
+        "${LERP_RUNTIME_PREFIX:+$LERP_RUNTIME_PREFIX/bin}" \
+        /usr/lib/hyprlerp/bin \
+        /usr/lib/quicklerp/bin \
+        /usr/lib/greetlerp/bin \
+        /opt/lerp/current/bin; do
+        if [[ -n "$_rt_bin" && -d "$_rt_bin" ]]; then
+            _rt_path="${_rt_path:+$_rt_path:}$_rt_bin"
+        fi
+    done
+    PATH="${_rt_path:+$_rt_path:}/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:$PATH"
     missing=()
     for cmd in greetd qs Hyprland jq; do
         command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
@@ -268,6 +385,19 @@ if [[ -z "$ROOT_PREFIX" ]]; then
             exit 1
         fi
     fi
+fi
+
+GREETD_BIN=$(resolve_greetd_bin || true)
+GREETD_UNIT="greetd.service"
+INSTALL_MINIMAL_PAM=""
+if [[ -e "${ROOT_PREFIX}/usr/lib/systemd/system/greetlerp.service" ]]; then
+    GREETD_UNIT="greetlerp.service"
+    INSTALL_MINIMAL_PAM=1
+elif [[ "$GREETD_BIN" == "/opt/lerp/current/bin/greetd" ]] \
+    || { [[ -z "$ROOT_PREFIX" && -n "${LERP_RUNTIME_PREFIX:-}" && "$GREETD_BIN" == "${LERP_RUNTIME_PREFIX}/bin/greetd" ]]; }; then
+    GREETD_UNIT="greetlerp.service"
+    INSTALL_MINIMAL_PAM=1
+    ensure_greeter_user
 fi
 
 run_priv install -d -m 0755 "$TARGET_SHARE" "$TARGET_BIN" "$TARGET_ETC" "$TARGET_SESSIONS"
@@ -315,7 +445,9 @@ seamless = true
 EOF
     if [[ -n "$SEAMLESS_USER" ]]; then
         seamless_cmd="Hyprland"
-        if [[ -x "${ROOT_PREFIX}/usr/local/bin/hyprlerp-session" ]]; then
+        if [[ -x "${ROOT_PREFIX}/usr/bin/hyprlerp-session" ]]; then
+            seamless_cmd="/usr/bin/hyprlerp-session"
+        elif [[ -x "${ROOT_PREFIX}/usr/local/bin/hyprlerp-session" ]]; then
             seamless_cmd="/usr/local/bin/hyprlerp-session"
         elif [[ -x "${ROOT_PREFIX}/usr/bin/start-hyprland" ]]; then
             seamless_cmd="start-hyprland"
@@ -329,7 +461,7 @@ EOF
     fi
     cat <<EOF
 [default_session]
-command = "/usr/local/bin/lerp-greeter-session"
+command = "${BIN_DIR_REL}/lerp-greeter-session"
 user = "$GREETER_USER"
 EOF
 } >"$tmp_cfg"
@@ -339,6 +471,35 @@ if [[ -f "$TARGET_GREETD_CFG" ]] && ! grep -q '^# Managed by Lerp greeter' "$TAR
     backup_file "$TARGET_GREETD_CFG"
 fi
 run_priv install -m 0644 "$tmp_cfg" "$TARGET_GREETD_CFG"
+if [[ "$GREETD_UNIT" == "greetlerp.service" && ! -e "${ROOT_PREFIX}/usr/lib/systemd/system/greetlerp.service" && -n "$GREETD_BIN" ]]; then
+    tmp_unit=$(mktemp "${TMPDIR:-/tmp}/lerp-greetlerp-unit.XXXXXX")
+    cat >"$tmp_unit" <<EOF
+# Managed by Lerp greeter (scripts/install.sh).
+[Unit]
+Description=Greeter daemon (greetlerp)
+After=systemd-user-sessions.service plymouth-quit-wait.service
+After=getty@tty1.service kmsconvt@tty1.service
+Conflicts=greetd.service gdm.service sddm.service getty@tty1.service kmsconvt@tty1.service
+
+[Service]
+Type=simple
+ExecStart=${GREETD_BIN}
+IgnoreSIGPIPE=no
+SendSIGHUP=yes
+TimeoutStopSec=30s
+KeyringMode=shared
+Restart=always
+RestartSec=1
+StartLimitBurst=5
+StartLimitInterval=30
+
+[Install]
+Alias=display-manager.service
+EOF
+    run_priv install -d -m 0755 "$TARGET_SYSTEMD_DIR"
+    run_priv install -m 0644 "$tmp_unit" "$TARGET_SYSTEMD_UNIT"
+    rm -f "$tmp_unit"
+fi
 wire_greetd_pam
 relabel_selinux \
     "$TARGET_SHARE" \
@@ -350,11 +511,14 @@ relabel_selinux \
     "$TARGET_STATE" \
     "$TARGET_CACHE" \
     "$TARGET_PAM_GREETD" \
+    "$TARGET_SYSTEMD_UNIT" \
     "$TARGET_SESSIONS/lerp-session.desktop"
 
 if ((!NO_ENABLE)) && [[ -z "$ROOT_PREFIX" ]] && command -v systemctl >/dev/null 2>&1; then
     conflicts=()
-    for dm in sddm gdm lightdm ly lxdm; do
+    dm_checks=(sddm gdm lightdm ly lxdm)
+    [[ "$GREETD_UNIT" == "greetlerp.service" ]] && dm_checks+=(greetd)
+    for dm in "${dm_checks[@]}"; do
         if systemctl is-enabled --quiet "${dm}.service" 2>/dev/null; then
             conflicts+=("${dm}.service")
         fi
@@ -362,9 +526,9 @@ if ((!NO_ENABLE)) && [[ -z "$ROOT_PREFIX" ]] && command -v systemctl >/dev/null 
     if ((${#conflicts[@]} > 0)); then
         echo "Warning: conflicting display manager(s) enabled: ${conflicts[*]}" >&2
         echo "Disable them first, e.g.:" >&2
-        echo "  sudo systemctl disable ${conflicts[*]} && sudo systemctl enable greetd.service" >&2
+        echo "  sudo systemctl disable ${conflicts[*]} && sudo systemctl enable ${GREETD_UNIT}" >&2
     else
-        run_priv systemctl enable greetd.service
+        run_priv systemctl enable "$GREETD_UNIT"
         if [[ "$(systemctl get-default 2>/dev/null || true)" == "multi-user.target" ]]; then
             run_priv systemctl set-default graphical.target
         fi
